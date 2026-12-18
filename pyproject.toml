@@ -8,7 +8,7 @@ module-name = "winference"
 [project]
 name = "winference"
 version = "0.2.0"
-description = "Win rate calibration under non-transitivity via Hodge decomposition and heterogeneous group testing"
+description = "Calibrate pairwise win rates, as in LLM arenas, when preferences cycle: A beats B, B beats C, C beats A"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -50,6 +50,7 @@ Documentation = "https://github.com/finite-sample/winference#readme"
 Homepage = "https://github.com/finite-sample/winference"
 Issues = "https://github.com/finite-sample/winference/issues"
 Repository = "https://github.com/finite-sample/winference"
+Changelog = "https://github.com/finite-sample/winference/blob/main/CHANGELOG.md"
 
 [tool.ruff]
 line-length = 88

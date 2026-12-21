@@ -1,5 +1,5 @@
 <!-- py-canon:title:start -->
-## winference: Win rate calibration under non-transitivity
+# winference: Win rate calibration under non-transitivity
 <!-- py-canon:title:end -->
 
 [![CI](https://github.com/finite-sample/winference/actions/workflows/ci.yml/badge.svg)](https://github.com/finite-sample/winference/actions/workflows/ci.yml)

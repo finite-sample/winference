@@ -4,11 +4,51 @@ When your model says "A beats B with probability 0.65", does A actually
 win 65% of the time?  These tools check.
 """
 
-from itertools import pairwise
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.stats import binned_statistic
+
+
+def _check_inputs(
+    predicted: NDArray[np.float64], observed: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    p = np.asarray(predicted, dtype=float)
+    y = np.asarray(observed, dtype=float)
+    if p.ndim != 1 or not p.size or p.shape != y.shape:
+        msg = "predicted and observed must be nonempty vectors of equal length"
+        raise ValueError(msg)
+    if not np.all((p >= 0) & (p <= 1)):
+        msg = "predicted probabilities must lie in [0, 1]"
+        raise ValueError(msg)
+    if not np.all((y == 0) | (y == 1)):
+        msg = "observed outcomes must be 0 or 1"
+        raise ValueError(msg)
+    return p, y
+
+
+def _calibration_bins(
+    predicted: NDArray[np.float64], observed: NDArray[np.float64], n_bins: int
+) -> dict[str, Any]:
+    p, y = _check_inputs(predicted, observed)
+    if not isinstance(n_bins, (int, np.integer)) or n_bins < 1:
+        msg = "n_bins must be a positive integer"
+        raise ValueError(msg)
+    # SciPy includes 1 in the last bin and keeps empty bins in the result.
+    means, edges, indices = binned_statistic(
+        p, [p, y], statistic="mean", bins=n_bins, range=(0.0, 1.0)
+    )
+    counts = np.bincount(indices, minlength=n_bins + 1)[1:]
+    used = counts > 0
+    gap = np.abs(means[0, used] - means[1, used])
+    return {
+        "bin_midpoints": (edges[:-1] + edges[1:]) / 2,
+        "bin_predicted": means[0],
+        "bin_accuracy": means[1],
+        "bin_counts": counts,
+        "ece": float(np.average(gap, weights=counts[used])),
+    }
 
 
 def expected_calibration_error(
@@ -26,19 +66,7 @@ def expected_calibration_error(
     Returns:
         Weighted average ``|predicted - observed|`` across bins.
     """
-    predicted = np.asarray(predicted, dtype=float)
-    observed = np.asarray(observed, dtype=float)
-    bin_edges = np.linspace(0, 1, n_bins + 1)
-    ece = 0.0
-    for lo, hi in pairwise(bin_edges):
-        mask = (predicted >= lo) & (predicted < hi)
-        if mask.sum() == 0:
-            continue
-        avg_pred = predicted[mask].mean()
-        avg_obs = observed[mask].mean()
-        weight = mask.sum() / len(predicted)
-        ece += weight * abs(avg_pred - avg_obs)
-    return float(ece)
+    return _calibration_bins(predicted, observed, n_bins)["ece"]
 
 
 def brier_score(
@@ -47,10 +75,10 @@ def brier_score(
 ) -> float:
     """Brier score: mean squared error of probability predictions.
 
-    Lower is better.  Perfect calibration → 0.  Random guessing → 0.25.
+    Lower is better. Zero requires predicting every outcome with certainty
+    and getting every one right. A constant forecast of 0.5 scores 0.25.
     """
-    predicted = np.asarray(predicted, dtype=float)
-    observed = np.asarray(observed, dtype=float)
+    predicted, observed = _check_inputs(predicted, observed)
     return float(np.mean((predicted - observed) ** 2))
 
 
@@ -59,8 +87,8 @@ def log_loss(
     observed: NDArray[np.float64],
 ) -> float:
     """Binary cross-entropy loss.  Lower is better."""
-    predicted = np.clip(np.asarray(predicted, dtype=float), 1e-10, 1 - 1e-10)
-    observed = np.asarray(observed, dtype=float)
+    predicted, observed = _check_inputs(predicted, observed)
+    predicted = np.clip(predicted, 1e-10, 1 - 1e-10)
     return float(
         -np.mean(observed * np.log(predicted) + (1 - observed) * np.log(1 - predicted))
     )
@@ -85,28 +113,11 @@ def reliability_diagram(
         color: Color for the plot line.
 
     Returns:
-        Dict with 'bin_midpoints', 'bin_accuracy', 'bin_counts', 'ece'.
+        Bin centers (bin_midpoints), mean forecast (bin_predicted), win rate
+        (bin_accuracy), count (bin_counts), and expected calibration error (ece).
+        The plot uses mean forecasts. Empty bins have NaN means and rates.
     """
-    predicted = np.asarray(predicted, dtype=float)
-    observed = np.asarray(observed, dtype=float)
-    bin_edges = np.linspace(0, 1, n_bins + 1)
-    midpoints: list[float] = []
-    accuracies: list[float] = []
-    counts: list[int] = []
-
-    for lo, hi in pairwise(bin_edges):
-        mask = (predicted >= lo) & (predicted < hi)
-        c = int(mask.sum())
-        counts.append(c)
-        midpoints.append((lo + hi) / 2)
-        accuracies.append(float(observed[mask].mean()) if c > 0 else float("nan"))
-
-    result: dict[str, Any] = {
-        "bin_midpoints": np.array(midpoints),
-        "bin_accuracy": np.array(accuracies),
-        "bin_counts": np.array(counts),
-        "ece": expected_calibration_error(predicted, observed, n_bins),
-    }
+    result = _calibration_bins(predicted, observed, n_bins)
 
     if ax is not None:
         _plot_reliability(ax, result, label, color)
@@ -117,18 +128,18 @@ def reliability_diagram(
 def _plot_reliability(
     ax: Any, result: dict[str, Any], label: str, color: str | None
 ) -> None:
-    mid = result["bin_midpoints"]
+    forecast = result["bin_predicted"]
     acc = result["bin_accuracy"]
     mask = ~np.isnan(acc)
     lbl = f"{label} (ECE={result['ece']:.3f})" if label else f"ECE={result['ece']:.3f}"
-    ax.plot(mid[mask], acc[mask], "o-", label=lbl, color=color, markersize=5)
+    ax.plot(forecast[mask], acc[mask], "o-", label=lbl, color=color, markersize=5)
     existing_labels = [line.get_label() for line in ax.get_lines()]
     if "Perfect" not in " ".join(existing_labels):
         ax.plot([0, 1], [0, 1], "k--", alpha=0.4, label="Perfect")
     ax.set_xlabel("Predicted win probability")
     ax.set_ylabel("Observed win rate")
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
+    ax.set_xlim(-0.02, 1.02)
+    ax.set_ylim(-0.02, 1.02)
     ax.legend(fontsize=8)
     ax.set_aspect("equal")
 

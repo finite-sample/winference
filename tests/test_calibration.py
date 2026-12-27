@@ -131,3 +131,57 @@ class TestWithFixtures:
 
         assert ece < 0.2
         assert bs < 0.3
+
+
+@pytest.mark.parametrize(
+    ("probability", "gap", "brier"),
+    [(0.62, 0.0, 0.2356), (0.90, 0.28, 0.314), (1.0, 0.38, 0.38)],
+)
+def test_same_favorite_different_forecasts(probability, gap, brier):
+    outcomes = np.repeat([1, 0], [62, 38])
+    forecasts = np.full(100, probability)
+    assert np.mean((forecasts > 0.5) == outcomes) == pytest.approx(0.62)
+    assert expected_calibration_error(forecasts, outcomes) == pytest.approx(gap)
+    assert brier_score(forecasts, outcomes) == pytest.approx(brier)
+    result = reliability_diagram(forecasts, outcomes)
+    assert result["bin_counts"].sum() == 100
+    assert result["ece"] == pytest.approx(gap)
+
+
+def test_plot_uses_actual_forecasts_including_both_endpoints():
+    from matplotlib.figure import Figure
+
+    ax = Figure().subplots()
+    result = reliability_diagram(
+        np.array([0.0, 0.5, 0.75, 1.0]), np.array([1, 0, 1, 0]), n_bins=4, ax=ax
+    )
+    np.testing.assert_array_equal(result["bin_counts"], [1, 0, 1, 2])
+    np.testing.assert_allclose(result["bin_predicted"], [0, np.nan, 0.5, 0.875])
+    np.testing.assert_allclose(ax.lines[0].get_xdata(), [0, 0.5, 0.875])
+    np.testing.assert_allclose(ax.lines[0].get_ydata(), [1, 0, 0.5])
+    assert result["ece"] == pytest.approx((1 + 0.5 + 2 * 0.375) / 4)
+
+
+@pytest.mark.parametrize(
+    "metric", [expected_calibration_error, reliability_diagram, brier_score, log_loss]
+)
+@pytest.mark.parametrize(
+    ("forecast", "outcome"),
+    [
+        ([], []),
+        ([np.nan], [0]),
+        ([0.9], [2]),
+        ([1.1], [0]),
+        ([0.1, 0.2], [0]),
+        ([[0.1]], [0]),
+    ],
+)
+def test_invalid_forecasts_or_outcomes(metric, forecast, outcome):
+    with pytest.raises(ValueError, match=r"predicted|observed"):
+        metric(np.asarray(forecast), np.asarray(outcome))
+
+
+@pytest.mark.parametrize("n_bins", [0, -1, 0.5])
+def test_invalid_bin_count(n_bins):
+    with pytest.raises(ValueError, match="n_bins"):
+        expected_calibration_error(np.array([0.5]), np.array([0]), n_bins=n_bins)

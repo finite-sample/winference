@@ -9,54 +9,84 @@
 [![License](https://img.shields.io/github/license/finite-sample/winference)](https://github.com/finite-sample/winference/blob/main/LICENSE)
 
 
+<!-- guide-start -->
 When you run an LLM arena and report "Model A beats Model B 62% of the time,"
-is that number *calibrated*?  And does it still hold when your users ask
+is that number *calibrated*? And does it still hold when your users ask
 different questions than your evaluation set?
 
-If model strengths vary across task types, aggregate win rates can exhibit
-**non-transitive** preferences: A beats B, B beats C, but C beats A.  Standard
-Bradley-Terry / Elo assumes this doesn't happen, and when it does, your
-calibration breaks — especially under distribution shift.
+## Who wins, and how often?
 
-`winference` provides two approaches to calibrating win rates in the presence of
-non-transitivity, plus diagnostics to decide which one you need.
+Suppose two forecasters both pick A on the same 100 new prompts. One gives A
+a 62% chance on every prompt, the other 90%. A wins 62 times. You would learn
+nothing about which forecast was better by counting correct picks.
 
----
+| Forecast for A | Correct picks | Gap from observed win rate | Brier score |
+|---|---:|---:|---:|
+| 62% | 62/100 | 0 points | 0.2356 |
+| 90% | 62/100 | 28 points | 0.3140 |
+| 100% | 62/100 | 38 points | 0.3800 |
+
+The gap measures calibration here because each forecast is constant. The
+Brier score averages squared errors against the individual wins (1) and losses
+(0). Even the forecast that matches the win rate exactly has a positive
+Brier score.
+
+```python
+import numpy as np
+from winference import brier_score, expected_calibration_error
+
+wins = np.repeat([1, 0], [62, 38])
+for chance in (0.62, 0.90, 1.00):
+    forecast = np.full(wins.size, chance)
+    correct = np.mean((forecast > 0.5) == wins)
+    gap = expected_calibration_error(forecast, wins)
+    print(f"{chance:.0%}  {correct:.0%}  {gap:.0%}  {brier_score(forecast, wins):.4f}")
+```
+
+When forecasts vary, compare the average prediction with the observed win
+rate among similar forecasts on held-out prompts. Check each task type too.
+A can win 90% of coding prompts and 34% of writing prompts. A constant 62%
+forecast works on average for an even split. With three coding prompts for
+every writing prompt, the win rate rises to 76% if those rates hold.
 
 ## The two approaches
 
-### A) Hodge decomposition → calibrate the transitive signal
+With three or more models, A can beat B, B beat C, and C beat A more often
+than not. A single Bradley-Terry ranking cannot reproduce all three majorities.
+`winference` lets you measure what a ranking leaves out and estimate how win
+rates change with the mix of prompts.
+
+### A) Hodge decomposition → measure what the ranking leaves out
 
 Decomposes the pairwise comparison matrix into:
 
 - **Gradient** (transitive): a potential `s_i` per model such that the
-  log-odds ≈ `s_i − s_j`.  This part *can* be calibrated to a scalar ranking.
+  log-odds ≈ `s_i − s_j`.  These scores give a scalar ranking.
 - **Curl** (cyclic): rock-paper-scissors structure that *cannot* be represented
   by any linear ranking. It comes from triangles of observed comparisons.
 - **Harmonic** (global): residual flow around gaps in the comparison graph.
   A four-player cycle with neither diagonal observed is entirely harmonic
   when its four directed log odds and counts are equal.
 
-Calibrate win rates from the gradient component. Add the cyclic and harmonic
+The gradient gives a baseline win probability for each pair. Add the cyclic and harmonic
 fractions for the share of comparison-weighted variation outside the ranking.
 
-**Use when:** Cycles persist even after conditioning on task category — the
-non-transitivity is irreducible.
+**Use when:** You want to see which comparisons a single ranking fits poorly.
 
-### B) Heterogeneous groups → calibrate per category, compose
+### B) Heterogeneous groups → estimate win rates by category
 
 Test whether model strengths differ across prompt categories (math, creative,
-coding, ...) using a **likelihood-ratio test**.  If so, fit Bradley-Terry per
-category.  Win rates for any target distribution are then:
+coding, ...) using a **likelihood-ratio test**.  Fit Bradley-Terry per category and average the predicted
+win rates using the target category shares:
 
 ```
 P(A > B | π*) = Σ_k  π*_k · σ(θ_{A,k} − θ_{B,k})
 ```
 
-This gives you **composable** calibration: swap in any target distribution
-without refitting.
+You can change those shares without refitting if the within-category win
+rates carry over and the training data cover each target category.
 
-**Use when:** Non-transitivity dissolves when you condition on prompt category.
+**Use when:** The task mix changes and you have enough comparisons within each category.
 
 ---
 
@@ -69,11 +99,9 @@ pip install winference
 ```python
 from winference import (
     TournamentGraph,
-    BradleyTerry,
     HodgeDecomposition,
     GroupTest,
     GroupCalibrator,
-    expected_calibration_error,
 )
 from winference.simulate import simulate_llm_arena
 
@@ -98,7 +126,7 @@ print(f"Transitive: {result.transitive_variance:.0%}")
 print(f"Local cycles:  {result.cyclic_variance:.0%}")
 print(f"Global cycles: {result.harmonic_variance:.0%}")
 
-# Calibrated win probability (transitive component only)
+# Win probability implied by the ranking
 p = hd.transitive_win_probability("ZetaMath", "DeltaWrite")
 
 # 3b. Group heterogeneity test
@@ -122,35 +150,22 @@ p_creative_heavy = gc.win_probability(
 )
 ```
 
-See `examples/quickstart.py` for the full pipeline with calibration comparison
-and reliability diagrams.
+The [full example](https://github.com/finite-sample/winference/blob/main/examples/quickstart.py)
+compares forecasts on fresh simulated prompts under four task mixes.
 
----
+## Can one ranking explain the win rates?
 
-## The diagnostic pipeline
+Even with no cycles, the answer can be no. Suppose A beats B 60% of the
+time and B beats C 60% of the time. Bradley-Terry multiplies the odds,
+so A's odds against C must be 1.5 × 1.5 = 2.25, or a **69.2%** win rate.
+If A actually beats C 60% of the time, the ordering is right in all three
+matchups and the probabilities cannot all be right.
 
-```
-┌─────────────────────────────┐
-│  Build tournament graph     │
-│  Run Tarjan's SCC           │
-└──────────┬──────────────────┘
-           │
-     All SCCs size 1?
-      ╱           ╲
-    YES            NO
-     │              │
-  Standard BT    ┌──┴───────────────────────┐
-  is fine        │  Condition on categories  │
-                 │  Check: do SCCs shrink?   │
-                 └──────┬───────────────┬────┘
-                    YES                  NO
-                     │                    │
-              ┌──────┴──────┐    ┌───────┴────────┐
-              │ Per-group   │    │ Hodge decomp   │
-              │ BT + LRT    │    │ calibrate grad │
-              │ + compose   │    │ report curl    │
-              └─────────────┘    └────────────────┘
-```
+Look for cycles, compare the global and category-specific predictions on
+new prompts, and report how much data each comparison rests on. A noisy
+estimate can differ from a model prediction even when the model fits.
+
+<!-- guide-end -->
 
 ---
 
@@ -165,7 +180,7 @@ simpler causes:
 | **Judge noise** | LLM judge gives inconsistent verdicts on the same pair | Bayesian calibration (Dawid-Skene, BWRS) |
 | **Position bias** | Judge prefers whichever response appears first/second | Randomize presentation order, average both orderings |
 | **Style/length bias** | Judge rewards verbosity rather than quality | Regress out length/style features (cf. AlpacaEval 2.0) |
-| **Evaluator disagreement** | Individual annotators are transitive, but they disagree with each other (Condorcet cycles) | Stratify by evaluator type, or accept the Hodge curl as measuring genuine disagreement |
+| **Evaluator disagreement** | Individual annotators are transitive, but they disagree with each other (Condorcet cycles) | Compare within and across evaluator groups |
 | **Fine-grained interaction** | Strengths differ at sub-category level (algebra vs geometry within "math") | Per-prompt routing rather than aggregate ranking |
 | **Context effects** | Evaluation of A vs B depends on what other models were seen | Session-aware experimental design |
 

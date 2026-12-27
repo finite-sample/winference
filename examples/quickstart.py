@@ -1,23 +1,16 @@
 """Quickstart demo for winference.
 
-Full pipeline: Graph triage -> Hodge decomposition -> Group testing ->
-Calibration comparison.
+Compare favorite selection, calibration, and Brier scores on fresh prompts
+drawn from four task mixes.
 
-Key demonstrations:
-  - Hodge:     identifies *which pairs* are badly calibrated under BT
-  - Per-group: maintains calibration under distribution shift
-
-Run:  python examples/quickstart.py
+Run with python examples/quickstart.py.
 """
 
-import matplotlib as mpl
-import numpy as np
-from scipy.special import expit
-
-mpl.use("Agg")
 from collections import defaultdict
 
 import matplotlib.pyplot as plt
+import numpy as np
+from scipy.special import expit
 
 from winference import (
     BradleyTerry,
@@ -32,7 +25,7 @@ from winference import (
 from winference.simulate import simulate_llm_arena
 
 
-def main():
+def main() -> None:
     """Run the full quickstart pipeline and write the reliability diagram."""
     print("=" * 65)
     print("  winference quickstart: LLM arena with non-transitive win rates")
@@ -79,9 +72,7 @@ def main():
     print(f"  Transitive variance:  {hodge.transitive_variance:.1%}")
     print(f"  Cyclic variance:      {hodge.cyclic_variance:.1%}")
 
-    # -- THE HODGE VALUE PROPOSITION --
-    # For high-curl pairs, BT win probabilities are systematically off.
-    print("\n  * Hodge value: pair-level calibration diagnostic")
+    print("\n  Pairwise fit on the training sample")
 
     bt_global = BradleyTerry(models)
     bt_global.fit(comparisons)
@@ -122,7 +113,7 @@ def main():
     errors = np.array([x[4] for x in curl_errors])
     corr = np.corrcoef(curls, errors)[0, 1]
     print(f"\n  Corr(|curl|, |BT error|) = {corr:.3f}")
-    print("  -> Hodge tells you WHERE calibration is unreliable.\n")
+    print("  Large residuals mark pairs to check on new prompts.\n")
 
     # -- 4. Group heterogeneity test ---------------------------------
     print("-- Stage 2b: Group Heterogeneity Test --")
@@ -141,24 +132,9 @@ def main():
         ranked = sorted(strengths, key=lambda m: strengths[m], reverse=True)
         print(f"    {g:20s}: {' > '.join(ranked[:3])} > ...")
 
-    # -- THE PER-GROUP VALUE PROPOSITION --
-    # Train on one distribution, test on a DIFFERENT distribution.
-    print("\n-- Stage 3: Calibration Under Distribution Shift --")
-    print("  * Per-group value: calibration that transfers.\n")
-
+    print("\n-- Stage 3: Held-out comparisons under four prompt mixes --")
     rng = np.random.default_rng(123)
-    n = len(comparisons)
-    idx = rng.permutation(n)
-    split = int(0.7 * n)
-    train_comps = [comparisons[i] for i in idx[:split]]
-    train_cats = [categories[i] for i in idx[:split]]
-
-    bt_train = BradleyTerry(models)
-    bt_train.fit(train_comps)
-
-    gt_train = GroupTest(models, groups)
-    gt_train.fit(train_comps, train_cats)
-    gc = GroupCalibrator(gt_train)
+    gc = GroupCalibrator(gt)
 
     shift_scenarios = {
         "Same (35/35/30)": {
@@ -185,11 +161,8 @@ def main():
 
     true_theta = data["true_strengths"]
 
-    print(
-        f"  {'Scenario':<25s} {'BT ECE':>8s} {'Grp ECE':>8s}"
-        f"  {'BT Brier':>9s} {'Grp Brier':>9s}"
-    )
-    print("  " + "-" * 63)
+    print("  Task shares are reasoning / creative writing / coding.")
+    print(f"  {'Scenario':<23} {'Model':<14} {'Correct':>8} {'ECE':>8} {'Brier':>8}")
 
     fig, axes = plt.subplots(2, 2, figsize=(10, 9))
     axes_flat = axes.flatten()
@@ -208,57 +181,46 @@ def main():
 
         test_out = np.array([float(w) for _, _, w in test_comps_shifted])
         pred_bt = np.array(
-            [bt_train.win_probability(a, b) for a, b, _ in test_comps_shifted]
+            [bt_global.win_probability(a, b) for a, b, _ in test_comps_shifted]
         )
         pred_grp = np.array(
             [gc.win_probability(a, b, target_dist) for a, b, _ in test_comps_shifted]
         )
 
-        ece_bt = expected_calibration_error(pred_bt, test_out)
-        ece_grp = expected_calibration_error(pred_grp, test_out)
-        brier_bt = brier_score(pred_bt, test_out)
-        brier_grp = brier_score(pred_grp, test_out)
-
-        marker = " <-" if abs(ece_bt - ece_grp) > 0.005 and ece_grp < ece_bt else ""
-        print(
-            f"  {sname:<25s} {ece_bt:8.4f} {ece_grp:8.4f}"
-            f"  {brier_bt:9.4f} {brier_grp:9.4f}{marker}"
-        )
-
         ax = axes_flat[si]
-        reliability_diagram(
-            pred_bt, test_out, n_bins=10, ax=ax, label="Global BT", color="#d95f02"
-        )
-        reliability_diagram(
-            pred_grp, test_out, n_bins=10, ax=ax, label="Per-group BT", color="#1b9e77"
-        )
-        ax.set_title(sname, fontsize=10)
+        for name, forecast, color in (
+            ("Global BT", pred_bt, "#b34800"),
+            ("Per-group BT", pred_grp, "#00796b"),
+        ):
+            # Give tied forecasts half credit regardless of presentation order.
+            correct = np.where(forecast == 0.5, 0.5, (forecast > 0.5) == test_out)
+            gap = expected_calibration_error(forecast, test_out)
+            brier = brier_score(forecast, test_out)
+            print(
+                f"  {sname:<23} {name:<14} {correct.mean():8.1%}"
+                f" {gap:8.1%} {brier:8.4f}"
+            )
+            reliability_diagram(forecast, test_out, ax=ax, label=name, color=color)
+        ax.set_title(sname)
 
     fig.suptitle(
-        "Calibration Under Distribution Shift\n"
-        "(trained on balanced 35/35/30, tested on shifted)",
-        fontsize=12,
+        "Predicted and observed win rates on 2,000 new comparisons per panel\n"
+        "Prompt shares (%) for reasoning, creative writing and coding",
+        fontsize=13,
     )
     fig.tight_layout()
     fig.savefig("quickstart_reliability.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
     print("\n  Saved -> quickstart_reliability.png")
-    print("  Note: under shift, Global BT predictions compress into a narrow")
-    print("  range (orange spans less of the x-axis) because it doesn't know")
-    print("  the distribution changed. Per-group adapts and spreads predictions")
-    print("  across the full range -- covering more of the x-axis.")
-
-    # -- 5. The punchline -------------------------------------------
-    print("\n-- Punchline --")
-    p_global = bt_train.win_probability("ZetaMath", "DeltaWrite")
+    print("\n-- ZetaMath vs DeltaWrite --")
+    p_global = bt_global.win_probability("ZetaMath", "DeltaWrite")
     print(f"  Global BT says ZetaMath vs DeltaWrite: {p_global:.3f} (always)")
     for name, dist in shift_scenarios.items():
         p = gc.win_probability("ZetaMath", "DeltaWrite", dist)
         print(f"  Per-group under {name:<25s}: {p:.3f}")
     print()
-    print("  -> Global BT: ONE number regardless of who's asking.")
-    print("  -> Per-group:  the RIGHT number for each use case.")
-    print("  -> Hodge:      which pairs to DISTRUST in any ranking.")
-    print("\nDone.")
+    print("The global model gives the same forecast for every prompt mix.")
+    print("Reweighting relies on stable win rates within each task category.")
 
 
 if __name__ == "__main__":

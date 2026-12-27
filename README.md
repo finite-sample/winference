@@ -14,6 +14,19 @@ When you run an LLM arena and report "Model A beats Model B 62% of the time,"
 is that number *calibrated*? And does it still hold when your users ask
 different questions than your evaluation set?
 
+## How did the judge pick the winner?
+
+You can ask an LLM to score each answer separately or show it both answers
+and ask which is better. On [SummEval](https://arxiv.org/pdf/2403.16950#page=8),
+rankings built from direct comparisons agreed more closely with human ratings
+in 14 of 16 combinations of model and criterion. The two exceptions were
+both judgments of consistency. Subtracting two separately assigned scores
+cannot tell you what the judge would have said with both answers in view.
+
+Record how you obtained the verdicts and how often the judge tied. If you
+omit ties, the estimated win rate is conditional on a decision. To measure
+agreement with people, use human judgments on the same prompts.
+
 ## Who wins, and how often?
 
 Suppose two forecasters both pick A on the same 100 new prompts. One gives A

@@ -213,12 +213,14 @@ def test_disjoint_comparisons_have_no_common_contrast():
 
 
 def test_unobserved_models_do_not_exclude_small_groups():
-    rows = [("A", "B", True), ("A", "B", False)] * 2
+    rows = [("A", "B", i < wins) for wins in (2, 1) for i in range(3)]
     fit = GroupTest(list("ABCD"), ["x", "y", "unused"])
-    fit.fit(rows, ["x", "x", "y", "y"])
-    assert fit.test_result()["df"] == 1
+    fit.fit(rows, ["x"] * 3 + ["y"] * 3)
+    result = fit.test_result()
+    assert result["df"] == 1
+    assert result["statistic"] == pytest.approx(0.6795961472)
     rows.clear()
-    assert fit.test_result()["df"] == 1
+    assert fit.test_result() == result
 
 
 def test_unknown_group_is_rejected():

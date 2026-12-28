@@ -181,7 +181,16 @@ def test_invalid_forecasts_or_outcomes(metric, forecast, outcome):
         metric(np.asarray(forecast), np.asarray(outcome))
 
 
-@pytest.mark.parametrize("n_bins", [0, -1, 0.5])
+@pytest.mark.parametrize("n_bins", [0, -1, 0.5, True])
 def test_invalid_bin_count(n_bins):
     with pytest.raises(ValueError, match="n_bins"):
         expected_calibration_error(np.array([0.5]), np.array([0]), n_bins=n_bins)
+
+
+def test_method_label_cannot_hide_reference_line():
+    from matplotlib.figure import Figure
+
+    ax = Figure().subplots()
+    for label in ("Perfect baseline", "Perfect candidate"):
+        reliability_diagram(np.array([0.75]), np.array([1]), ax=ax, label=label)
+    assert [line.get_label() for line in ax.lines].count("Perfect") == 1

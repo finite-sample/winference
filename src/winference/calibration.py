@@ -32,7 +32,11 @@ def _calibration_bins(
     predicted: NDArray[np.float64], observed: NDArray[np.float64], n_bins: int
 ) -> dict[str, Any]:
     p, y = _check_inputs(predicted, observed)
-    if not isinstance(n_bins, (int, np.integer)) or n_bins < 1:
+    if (
+        isinstance(n_bins, bool)
+        or not isinstance(n_bins, (int, np.integer))
+        or n_bins < 1
+    ):
         msg = "n_bins must be a positive integer"
         raise ValueError(msg)
     # SciPy includes 1 in the last bin and keeps empty bins in the result.
@@ -134,7 +138,7 @@ def _plot_reliability(
     lbl = f"{label} (ECE={result['ece']:.3f})" if label else f"ECE={result['ece']:.3f}"
     ax.plot(forecast[mask], acc[mask], "o-", label=lbl, color=color, markersize=5)
     existing_labels = [line.get_label() for line in ax.get_lines()]
-    if "Perfect" not in " ".join(existing_labels):
+    if "Perfect" not in existing_labels:
         ax.plot([0, 1], [0, 1], "k--", alpha=0.4, label="Perfect")
     ax.set_xlabel("Predicted win probability")
     ax.set_ylabel("Observed win rate")

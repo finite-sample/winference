@@ -226,3 +226,9 @@ def test_unobserved_models_do_not_exclude_small_groups():
 def test_unknown_group_is_rejected():
     with pytest.raises(ValueError, match="unknown group"):
         GroupTest(["A", "B"], ["x"]).fit([("A", "B", True)], ["y"])
+
+
+@pytest.mark.parametrize("reg", [-1.0, float("nan"), float("inf")])
+def test_invalid_regularization(reg):
+    with pytest.raises(ValueError, match="Regularization"):
+        GroupTest(["A", "B"], ["x"]).fit([("A", "B", True)], ["x"], reg=reg)

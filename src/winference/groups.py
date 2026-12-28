@@ -44,6 +44,9 @@ class GroupTest:
         Args:
             models: Model names, in the order used for indexing.
             groups: Group/category labels a comparison can belong to.
+
+        Raises:
+            ValueError: For duplicate model or group names.
         """
         if len(set(models)) != len(models) or len(set(groups)) != len(groups):
             msg = "Model and group names must be unique within each list"
@@ -81,12 +84,16 @@ class GroupTest:
             Self for method chaining.
 
         Raises:
-            ValueError: For empty, unpaired or undeclared group data.
+            ValueError: For empty, unpaired or undeclared group data, or a
+                negative or nonfinite regularization strength.
         """
         if len(comparisons) != len(group_labels):
             msg = "comparisons and group_labels must have same length"
             raise ValueError(msg)
 
+        if not np.isfinite(reg) or reg < 0:
+            msg = "Regularization must be finite and nonnegative"
+            raise ValueError(msg)
         if not comparisons:
             msg = "At least one comparison is required"
             raise ValueError(msg)
@@ -146,7 +153,8 @@ class GroupTest:
             p_value (p-value under chi2 null), reject_at_05 (bool).
 
         Raises:
-            RuntimeError: If fit() has not been called.
+            RuntimeError: If fit() has not been called or a likelihood
+                is nonfinite.
         """
         if self.bt_null is None:
             msg = "Call .fit() first"
@@ -159,6 +167,9 @@ class GroupTest:
             ll_alt += self._loglik(self.bt_per_group[group], rows)
             df += self._rank(rows)
 
+        if not np.isfinite(ll_null) or not np.isfinite(ll_alt):
+            msg = "Nonfinite group likelihood"
+            raise RuntimeError(msg)
         lrt = max(0.0, 2 * (ll_alt - ll_null))
         if df <= 0:
             return {"statistic": 0.0, "df": 0, "p_value": 1.0, "reject_at_05": False}

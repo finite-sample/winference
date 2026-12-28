@@ -38,7 +38,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "matplotlib>=3.9.2",
+    "matplotlib>=3.10.7",
     "numpy>=2.1.0",
     "pandas>=2.2.3",
     "scikit-learn>=1.10.0",
@@ -125,7 +125,7 @@ dev = [
     "pre-commit>=4",
     { include-group = "test" },
 ]
-test = ["pytest>=8", "pytest-cov>=6"]
+test = ["pytest>=8", "pytest-cov>=6", "pillow"]
 docs = [
     "sphinx>=8",
     "py-canon @ git+https://github.com/gojiplus/py-canon@v1",
@@ -133,6 +133,14 @@ docs = [
     "myst-parser",
     "sphinx-copybutton",
 ]
+
+[tool.uv.config-settings-package]
+# The reliability plot uses PNG and needs no JPEG headers in CI.
+pillow = { jpeg = "disable" }
+
+[tool.uv.sources]
+# Use the upstream fix for GHSA-rr9w-vmjp-9cg9 until PyPI has a patched wheel.
+pillow = { url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
 
 [tool.preen]
 

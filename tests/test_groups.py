@@ -184,3 +184,43 @@ class TestWithFixtures:
         result = gt.test_result()
 
         assert result["reject_at_05"]
+
+
+@pytest.mark.parametrize(("extra_groups", "expected_df"), [(0, 1), (1, 1), (2, 2)])
+def test_only_repeated_strength_contrasts_add_df(extra_groups, expected_df):
+    """An A-C comparison in only one group adds no testable difference."""
+    rows = [("A", "B", i < wins) for wins in (58, 42) for i in range(100)]
+    labels = ["x"] * 100 + ["y"] * 100
+    for group in ["x", "y"][:extra_groups]:
+        rows.extend(("A", "C", i < 50) for i in range(100))
+        labels.extend([group] * 100)
+    models = list("ABC" if extra_groups else "AB")
+    result = GroupTest(models, ["x", "y"]).fit(rows, labels).test_result()
+    assert result["statistic"] == pytest.approx(5.1420721471)
+    assert result["df"] == expected_df
+    assert result["p_value"] == pytest.approx(
+        0.0233527585 if expected_df == 1 else 0.0764562900
+    )
+
+
+def test_disjoint_comparisons_have_no_common_contrast():
+    rows = [("A", "B", i < 60) for i in range(100)]
+    rows += [("C", "D", i < 30) for i in range(100)]
+    fit = GroupTest(list("ABCD"), ["x", "y"])
+    result = fit.fit(rows, ["x"] * 100 + ["y"] * 100).test_result()
+    assert result["df"] == 0
+    assert result["p_value"] == 1
+
+
+def test_unobserved_models_do_not_exclude_small_groups():
+    rows = [("A", "B", True), ("A", "B", False)] * 2
+    fit = GroupTest(list("ABCD"), ["x", "y", "unused"])
+    fit.fit(rows, ["x", "x", "y", "y"])
+    assert fit.test_result()["df"] == 1
+    rows.clear()
+    assert fit.test_result()["df"] == 1
+
+
+def test_unknown_group_is_rejected():
+    with pytest.raises(ValueError, match="unknown group"):
+        GroupTest(["A", "B"], ["x"]).fit([("A", "B", True)], ["y"])

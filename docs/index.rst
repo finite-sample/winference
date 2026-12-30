@@ -96,8 +96,12 @@ Quickstart
    groups = sorted(set(categories))
    gt = GroupTest(models, groups)
    gt.fit(comparisons, categories)
-   print(gt.test_result())
-   # For the default simulation: statistic ≈ 3585.44, df = 10, reject_at_05 = True.
+   for check, r in gt.test_result()._asdict().items():
+       print(check, round(r.statistic, 2), r.df, r.p_value)
+   # For the default simulation:
+   #   win_rates       3588.52, df = 30, p ≈ 0     groups differ on shared pairs
+   #   ranking_fit       30.05, df = 30, p ≈ 0.46  no sign of cycles within groups
+   #   group_rankings  3585.44, df = 10, p ≈ 0     the rankings differ
 
    # Composable win rates
    gc = GroupCalibrator(gt)

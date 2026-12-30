@@ -23,6 +23,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Count only estimable differences in the group test's degrees of freedom.
 - Detect groups with opposite cycles, which previously gave a p-value of 1.
+- Count forecasts of 100% in calibration error and reliability diagrams.
+  Plot each bin at its mean forecast and reject invalid probability or outcome
+  vectors before computing a score.
 
 ## 0.2.0 - 2026-11-20
 

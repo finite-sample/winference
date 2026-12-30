@@ -173,7 +173,7 @@ rates carry over and the training data cover each target category.
 Here is why the mix matters. Both methods below learned from the same balanced
 set of simulated comparisons, then predicted new ones.
 
-![Predicted against observed win rates. With the training mix, both methods follow the diagonal. With mostly creative writing, one overall ranking slopes the wrong way and a ranking per type stays on the diagonal.](https://raw.githubusercontent.com/finite-sample/winference/main/docs/prompt_mix.png)
+![Predicted against observed win rates. With the training mix, both methods follow the diagonal. With mostly creative writing, one overall ranking slopes the wrong way and a ranking per type stays on the diagonal.](https://raw.githubusercontent.com/finite-sample/winference/2776ae31ac4a9077a9b705822fc46a185077a72a/docs/prompt_mix.png)
 
 With the same mix, one ranking does fine. When most prompts are creative
 writing, it runs backward: pairs it gives a 62% chance win 31% of the time. It

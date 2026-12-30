@@ -170,6 +170,17 @@ rates carry over and the training data cover each target category.
 
 **Use when:** The task mix changes and you have enough comparisons within each category.
 
+Here is why the mix matters. Both methods below learned from the same balanced
+set of simulated comparisons, then predicted new ones.
+
+![Predicted against observed win rates. With the training mix, both methods follow the diagonal. With mostly creative writing, one overall ranking slopes the wrong way and a ranking per type stays on the diagonal.](https://raw.githubusercontent.com/finite-sample/winference/main/docs/prompt_mix.png)
+
+With the same mix, one ranking does fine. When most prompts are creative
+writing, it runs backward: pairs it gives a 62% chance win 31% of the time. It
+picks 42% of winners, against 67% for a ranking per type. The simulation
+gives models very different strengths by type, so this shows what can happen,
+not how often it does. `examples/quickstart.py` redraws the figure.
+
 "Do groups differ?" and "does a ranking fit?" are separate questions, so
 `GroupTest` reports three checks:
 

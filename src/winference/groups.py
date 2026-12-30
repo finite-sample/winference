@@ -5,28 +5,85 @@ Tests whether model strengths are constant across prompt categories
 heterogeneity is warranted, fits per-category BT models and provides
 composable win rate predictions for any target distribution over categories.
 
-The formal test is a likelihood-ratio test:
-    H0: theta_{i,k} = theta_i  for all i, k   (homogeneous)
-    H1: theta_{i,k} free                       (heterogeneous)
+"Do groups differ?" and "does one ranking fit?" are separate questions, so
+four models are compared. Each comparison cell is one pair in one group::
 
-    Lambda = -2(l0 - l1). The degrees of freedom equal the sum of the
-    group design ranks minus the pooled design rank. This reduces to
-    (K-1)(N-1) when all K groups connect all N models.
+                      Bradley-Terry ranking   unrestricted win rates
+    shared by groups          M0                       M2
+    free by group             M1                       M3
+
+    win_rates       M2 vs M3   Do shared pairs have different win rates?
+    ranking_fit     M1 vs M3   Does a ranking fit within each group?
+    group_rankings  M0 vs M1   Do rankings differ, assuming rankings hold?
+
+The total misfit M0 vs M3 splits through M1 or through M2. A cycle spread
+over groups that share no pairs is all "group difference" on the first path
+and all "ranking failure" on the second. Only shared pairs can tell them apart.
 """
 
 from collections import Counter
-from typing import Self
+from collections.abc import Iterable
+from typing import NamedTuple, Self
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy import stats
 from scipy.cluster.hierarchy import DisjointSet
+from scipy.special import xlogy
 
 from winference.bradley_terry import BradleyTerry
 
 
+class LikelihoodRatio(NamedTuple):
+    """One likelihood-ratio check.
+
+    ``p_value`` is None when ``df`` is 0, because the data cannot answer the
+    question. ``min_expected`` is the smallest number of wins or losses the
+    null model expects in any cell the check uses.
+    """
+
+    statistic: float
+    df: int
+    p_value: float | None
+    min_expected: float | None
+
+
+class GroupTestResult(NamedTuple):
+    """The three checks returned by ``GroupTest.test_result``."""
+
+    win_rates: LikelihoodRatio
+    ranking_fit: LikelihoodRatio
+    group_rankings: LikelihoodRatio
+
+
+def _likelihood_ratio(
+    wins: NDArray[np.float64],
+    n: NDArray[np.float64],
+    null: NDArray[np.float64],
+    alternative: NDArray[np.float64],
+    df: int,
+    used: NDArray[np.bool_],
+) -> LikelihoodRatio:
+    if df == 0:
+        return LikelihoodRatio(0.0, 0, None, None)
+    ll_null, ll_alt = (
+        float(np.sum(xlogy(wins, p) + xlogy(n - wins, 1 - p)))
+        for p in (null, alternative)
+    )
+    if not np.isfinite(ll_null) or not np.isfinite(ll_alt):
+        msg = "Nonfinite group likelihood"
+        raise RuntimeError(msg)
+    statistic = max(0.0, 2 * (ll_alt - ll_null))
+    return LikelihoodRatio(
+        statistic=statistic,
+        df=df,
+        p_value=float(stats.chi2.sf(statistic, df)),
+        min_expected=float(np.min((n * np.minimum(null, 1 - null))[used])),
+    )
+
+
 class GroupTest:
-    """Likelihood-ratio test for heterogeneity across prompt groups.
+    """Likelihood-ratio tests for differences across prompt groups.
 
     Examples:
         >>> from winference import GroupTest
@@ -34,7 +91,7 @@ class GroupTest:
         >>> group_labels = ["math"] * 20 + ["creative"] * 20
         >>> gt = GroupTest(models=["A", "B"], groups=["math", "creative"])
         >>> _ = gt.fit(comparisons, group_labels)
-        >>> gt.test_result()["reject_at_05"]  # A wins math, B wins creative
+        >>> gt.test_result().win_rates.p_value < 0.05  # A wins math, B creative
         True
     """
 
@@ -57,9 +114,8 @@ class GroupTest:
         self.n_groups = len(groups)
         self.bt_null: BradleyTerry | None = None
         self.bt_per_group: dict[str, BradleyTerry] = {}
-        self._comparisons: list[tuple[str, str, bool]] = []
         self._group_labels: list[str] = []
-        self._group_comparisons: dict[str, list[tuple[str, str, bool]]] = {}
+        self._cells: dict[tuple[str, tuple[str, str]], tuple[int, int]] = {}
 
     @property
     def group_labels(self) -> list[str]:
@@ -84,8 +140,9 @@ class GroupTest:
             Self for method chaining.
 
         Raises:
-            ValueError: For empty, unpaired or undeclared group data, or a
-                negative or nonfinite regularization strength.
+            ValueError: For empty, unpaired or undeclared group data, a model
+                compared with itself, or a negative or nonfinite
+                regularization strength.
         """
         if len(comparisons) != len(group_labels):
             msg = "comparisons and group_labels must have same length"
@@ -100,57 +157,73 @@ class GroupTest:
         if set(group_labels).difference(self.groups):
             msg = "Comparison has an unknown group label"
             raise ValueError(msg)
+        if any(a == b for a, b, _ in comparisons):
+            msg = "A model cannot be compared with itself"
+            raise ValueError(msg)
 
         self.bt_null = BradleyTerry(self.models)
         self.bt_null.fit(comparisons, reg=reg)
 
         self.bt_per_group = {}
-        self._group_comparisons = {}
         for g in self.groups:
             g_comps = [
                 c for c, gl in zip(comparisons, group_labels, strict=True) if gl == g
             ]
             if not g_comps:
                 continue
-            self._group_comparisons[g] = g_comps
             bt_g = BradleyTerry(self.models)
             bt_g.fit(g_comps, reg=reg)
             self.bt_per_group[g] = bt_g
 
-        self._comparisons = list(comparisons)
         self._group_labels = list(group_labels)
+        order = {model: i for i, model in enumerate(self.models)}
+        self._cells = {}
+        for (a, b, a_wins), group in zip(comparisons, group_labels, strict=True):
+            forward = order[a] < order[b]
+            cell = (group, (a, b) if forward else (b, a))
+            wins, n = self._cells.get(cell, (0, 0))
+            self._cells[cell] = (wins + (bool(a_wins) == forward), n + 1)
         return self
 
-    def _loglik(
-        self, bt: BradleyTerry, comparisons: list[tuple[str, str, bool]]
-    ) -> float:
-        """Compute log-likelihood of data under a fitted BT model."""
-        ll = 0.0
-        for a, b, w in comparisons:
-            p = bt.win_probability(a, b)
-            p = np.clip(p, 1e-10, 1 - 1e-10)
-            ll += np.log(p) if w else np.log(1 - p)
-        return float(ll)
+    def pair_counts(self) -> dict[tuple[str, str], dict[str, int]]:
+        """Return {(model_a, model_b): {group: comparisons}} for observed pairs.
 
-    def _rank(self, rows: list[tuple[str, str, bool]]) -> int:
+        Pairs listed under a single group say nothing directly about whether
+        groups differ.
+        """
+        counts: dict[tuple[str, str], dict[str, int]] = {}
+        for (group, pair), (_, n) in self._cells.items():
+            counts.setdefault(pair, {})[group] = n
+        return counts
+
+    def _rank(self, pairs: Iterable[tuple[str, str]]) -> int:
         """Each connected set of models has one arbitrary strength offset."""
         components = DisjointSet(self.models)
-        for a, b, _ in rows:
+        for a, b in pairs:
             components.merge(a, b)
         return self.n_models - components.n_subsets
 
-    def test_result(self) -> dict[str, float | int | bool]:
-        """Likelihood-ratio test for group heterogeneity.
+    def test_result(self) -> GroupTestResult:
+        """Test win rates, ranking fit and rankings across groups.
 
-        Both fits use all rows. Only estimable group differences contribute
-        degrees of freedom. With no shared contrast the result is neutral.
-        The chi-square approximation assumes adequate data and interior
-        probabilities. Sparse groups, separation or substantial regularization
-        can make the approximation unreliable.
+        How to read the three checks:
+
+        - ``win_rates`` rejects: groups differ on pairs they share. This does
+          not assume a ranking.
+        - ``ranking_fit`` rejects: some group has cycles or other departures
+          from Bradley-Terry. Do not rely on ``group_rankings`` or on
+          per-group strengths.
+        - Only ``group_rankings`` rejects: either groups differ or no common
+          ranking exists. A passing or untestable ``ranking_fit`` does not
+          settle which. Collect pairs in more than one group.
+
+        The p-values use a chi-square approximation. It is unreliable for
+        sparse cells (``min_expected`` below about 5), and large ``reg``
+        values inflate ``ranking_fit``.
 
         Returns:
-            Dict with keys: statistic (LRT statistic Lambda), df (degrees of freedom),
-            p_value (p-value under chi2 null), reject_at_05 (bool).
+            The three likelihood-ratio checks. A check with no degrees of
+            freedom is untestable and has a ``p_value`` of None.
 
         Raises:
             RuntimeError: If fit() has not been called or a likelihood
@@ -160,27 +233,41 @@ class GroupTest:
             msg = "Call .fit() first"
             raise RuntimeError(msg)
 
-        ll_null = self._loglik(self.bt_null, self._comparisons)
-        ll_alt = 0.0
-        df = -self._rank(self._comparisons)
-        for group, rows in self._group_comparisons.items():
-            ll_alt += self._loglik(self.bt_per_group[group], rows)
-            df += self._rank(rows)
+        groups = [group for group, _ in self._cells]
+        pairs = [pair for _, pair in self._cells]
+        wins, n = np.array(list(self._cells.values()), dtype=float).T
 
-        if not np.isfinite(ll_null) or not np.isfinite(ll_alt):
-            msg = "Nonfinite group likelihood"
-            raise RuntimeError(msg)
-        lrt = max(0.0, 2 * (ll_alt - ll_null))
-        if df <= 0:
-            return {"statistic": 0.0, "df": 0, "p_value": 1.0, "reject_at_05": False}
+        index = {pair: i for i, pair in enumerate(dict.fromkeys(pairs))}
+        pair_id = np.array([index[pair] for pair in pairs])
+        pooled = np.bincount(pair_id, wins) / np.bincount(pair_id, n)
+        shared = np.bincount(pair_id)[pair_id] > 1
 
-        p_value = float(stats.chi2.sf(lrt, df))
-        return {
-            "statistic": float(lrt),
-            "df": df,
-            "p_value": p_value,
-            "reject_at_05": p_value < 0.05,
-        }
+        one_ranking = np.array([self.bt_null.win_probability(*p) for p in pairs])
+        own_ranking = np.array(
+            [
+                self.bt_per_group[g].win_probability(*p)
+                for g, p in zip(groups, pairs, strict=True)
+            ]
+        )
+        one_rate, own_rate = pooled[pair_id], wins / n
+
+        rank_one = self._rank(pairs)
+        rank_own = sum(
+            self._rank(p for g, p in self._cells if g == group)
+            for group in self.bt_per_group
+        )
+        every = np.ones(len(pairs), dtype=bool)
+        return GroupTestResult(
+            win_rates=_likelihood_ratio(
+                wins, n, one_rate, own_rate, len(pairs) - len(index), shared
+            ),
+            ranking_fit=_likelihood_ratio(
+                wins, n, own_ranking, own_rate, len(pairs) - rank_own, every
+            ),
+            group_rankings=_likelihood_ratio(
+                wins, n, one_ranking, own_ranking, rank_own - rank_one, every
+            ),
+        )
 
     def per_group_strengths(self) -> dict[str, dict[str, float]]:
         """Return {group: {model: theta}} for each fitted group."""

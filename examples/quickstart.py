@@ -122,10 +122,9 @@ def main() -> None:
     gt.fit(comparisons, categories)
     test = gt.test_result()
 
-    print(f"  LRT statistic: {test['statistic']:.1f}")
-    print(f"  Degrees of freedom: {test['df']}")
-    print(f"  p-value: {test['p_value']:.2e}")
-    print(f"  Reject H0 (homogeneity) at a=0.05: {test['reject_at_05']}")
+    for check, r in test._asdict().items():
+        p_value = "not testable" if r.p_value is None else f"{r.p_value:.2e}"
+        print(f"  {check:<15s} LR={r.statistic:8.1f}  df={r.df:3d}  p={p_value}")
 
     print("\n  Per-group rankings:")
     for g, strengths in gt.per_group_strengths().items():

@@ -55,7 +55,9 @@ def evaluate(comparisons, categories, models, label):
         gt = GroupTest(models, groups)
         gt.fit(comparisons, categories)
         test = gt.test_result()
-        print(f"  Group LRT: L={test['statistic']:.1f}, p={test['p_value']:.2e}")
+        for check, r in test._asdict().items():
+            p_value = "not testable" if r.p_value is None else f"{r.p_value:.2e}"
+            print(f"  {check}: LR={r.statistic:.1f}, df={r.df}, p={p_value}")
     else:
         gt = None
 

@@ -101,6 +101,22 @@ rates carry over and the training data cover each target category.
 
 **Use when:** The task mix changes and you have enough comparisons within each category.
 
+"Do groups differ?" and "does a ranking fit?" are separate questions, so
+`GroupTest` reports three checks:
+
+| Check | Question | If it rejects |
+|---|---|---|
+| `win_rates` | Do groups have different win rates on the pairs they share? | Groups differ. No ranking is assumed. |
+| `ranking_fit` | Does a ranking fit within each group? | Do not rely on `group_rankings` or per-group strengths. |
+| `group_rankings` | Do rankings differ, assuming rankings hold? | If this alone rejects, either groups differ or no common ranking exists. |
+
+Suppose group X only compares A with B, Y only B with C, and Z only C with A,
+and the first model wins 80% each time. The groups may have different
+rankings, or all may share the cycle A > B > C > A. `group_rankings` rejects
+either way. `win_rates` has zero degrees of freedom and returns
+`p_value=None`: the data cannot answer the question. Comparing the same pairs
+in several groups can. `.pair_counts()` shows which pairs are shared.
+
 ---
 
 ## Quickstart
@@ -146,8 +162,12 @@ p = hd.transitive_win_probability("ZetaMath", "DeltaWrite")
 groups = sorted(set(categories))
 gt = GroupTest(models, groups)
 gt.fit(comparisons, categories)
-print(gt.test_result())
-# For the default simulation: statistic ≈ 3585.44, df = 10, reject_at_05 = True.
+for check, r in gt.test_result()._asdict().items():
+    print(check, round(r.statistic, 2), r.df, r.p_value)
+# For the default simulation:
+#   win_rates       3588.52, df = 30, p ≈ 0     groups differ on shared pairs
+#   ranking_fit       30.05, df = 30, p ≈ 0.46  no sign of cycles within groups
+#   group_rankings  3585.44, df = 10, p ≈ 0     the rankings differ
 
 # Composable win rates
 gc = GroupCalibrator(gt)
@@ -230,9 +250,12 @@ Hodge decomposition of the pairwise log-odds matrix.
   count contribute zero.
 
 ### `GroupTest`
-Likelihood-ratio test for heterogeneity across prompt groups.
+Likelihood-ratio tests for differences across prompt groups.
 - `.fit(comparisons, group_labels)` — fit null + per-group BT
-- `.test_result()` — {statistic, df, p_value, reject_at_05}
+- `.test_result()` — `win_rates`, `ranking_fit` and `group_rankings`, each with
+  `statistic`, `df`, `p_value` (None if untestable) and `min_expected` (the
+  chi-square approximation is unreliable below about 5)
+- `.pair_counts()` — {(a, b): {group: comparisons}}
 - `.per_group_strengths()` — {group: {model: θ}}
 
 ### `GroupCalibrator`

@@ -1,9 +1,9 @@
-"""winference: compare models from pairwise judgments.
+"""winference: you changed the model or the prompt. What got worse?
 
-Start with ``compare``: can one model replace another without making any type
-of prompt worse? For many models, the package also provides Bradley-Terry
-rankings, tests for differences across prompt groups, and a Hodge decomposition
-that measures what a ranking leaves out.
+Start with ``compare``, which checks each type of prompt separately. For many
+models, the package also provides Bradley-Terry rankings, tests for differences
+across prompt groups, and a Hodge decomposition that measures what a ranking
+leaves out.
 """
 
 from importlib.metadata import version

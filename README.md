@@ -10,24 +10,69 @@
 
 
 <!-- guide-start -->
-You use model A. Model B is cheaper or newer. **Can you switch without making
-any part of your work worse?**
+You changed the model or the prompt. **What got worse?**
 
-An overall win rate can't tell you. B can win 52% of all comparisons and still
-lose badly on the one type of request that matters most. `compare` checks each
-type separately.
+An overall average can't tell you. The new version can pass more tests in total
+and still fail badly on the one type of request that matters most. `compare`
+checks each type separately, then says whether to switch.
 
 ```bash
 pip install winference
 ```
 
+## If each answer passed or failed
+
+Bring one row per prompt and version: what you ran, the type of request, and
+whether the answer was acceptable.
+
 ```python
 import pandas as pd
 from winference import compare
 
-# One row per judgment. These made-up counts are (B wins, A wins).
+# Made-up counts of prompts where (both pass, only old, only new, neither).
+counts = {"billing": (355, 9, 17, 19), "cancellation": (103, 29, 3, 15)}
+outcomes = [(True, True), (True, False), (False, True), (False, False)]
+results = pd.DataFrame(
+    [
+        {"prompt_id": f"{kind}-{case}-{i}", "type": kind, "model": m, "passed": p}
+        for kind, cells in counts.items()
+        for case, n in enumerate(cells)
+        for i in range(n)
+        for m, p in zip(["old", "new"], outcomes[case])
+    ]
+)
+
+result = compare(results, current="old", candidate="new", by="type", score="passed")
+print(result)
+```
+
+```text
+new vs old: ROUTE. Keep old for cancellation.
+
+              prompts  old  new change   95% range   verdict
+billing           400  91%  93%     +2    -1 to +5  no worse
+cancellation      150  88%  71%    -17  -25 to -10     worse
+
+On your mix, the change is -3 points (-6 to -1).
+38 prompts got worse and 20 got better. See result.regressions.
+No worse means a drop of less than 5 points.
+```
+
+`result.regressions` lists the prompts that got worse, worst first. Read those
+before anything else. They show what broke, and often how to fix it.
+
+`score` can also be a number from 0 to 1. If you ran a prompt several times,
+keep every run and `compare` averages them.
+
+## If a judge picked the better answer
+
+Bring one row per judgment, with `model_a`, `model_b` and `winner` (a model
+name or `"tie"`).
+
+```python
+# Made-up counts of (B wins, A wins).
 counts = {"billing": (240, 160), "technical": (177, 163), "cancellation": (18, 42)}
-judgments = pd.DataFrame(
+verdicts = pd.DataFrame(
     [
         {"type": kind, "model_a": "A", "model_b": "B", "winner": winner}
         for kind, wins in counts.items()
@@ -36,14 +81,8 @@ judgments = pd.DataFrame(
     ]
 )
 
-result = compare(
-    judgments,
-    current="A",
-    candidate="B",
-    by="type",
-    mix={"billing": 0.7, "technical": 0.2, "cancellation": 0.1},
-)
-print(result)
+mix = {"billing": 0.7, "technical": 0.2, "cancellation": 0.1}
+print(compare(verdicts, current="A", candidate="B", by="type", mix=mix))
 ```
 
 ```text
@@ -58,24 +97,27 @@ On your mix, B wins 55% (52%-59%). Ties count as half a win.
 No worse means a win rate above 45%.
 ```
 
+Add a `prompt_id` column if a prompt was judged more than once, so that repeats
+don't pass for extra evidence. A verdict says which answer the judge preferred,
+not whether either was acceptable. If you can mark answers pass or fail, do.
+
+## What the decision means
+
 | Decision | When |
 |---|---|
-| **Switch** | B is no worse on every type |
-| **Stay** | B is worse on every type |
-| **Route** | B is no worse on some types and worse on others |
+| **Switch** | The new version is no worse on every type |
+| **Stay** | It is worse on every type |
+| **Route** | It is no worse on some types and worse on others |
 | **Test more** | The data can't tell on at least one type |
 
-"No worse" means the whole range lies above 45%. Change that with `tolerance`,
-which is how far below an even split you can accept.
+"No worse" means the whole range rules out a drop of more than 5 points. Set
+`tolerance` to change that. `mix` gives each type's share of your real traffic
+and affects only the overall number.
 
-**Your data** needs the columns `model_a`, `model_b`, `winner` (a model name or
-`"tie"`) and a type. Add `prompt_id` if a prompt was judged more than once, so
-that repeats don't pass for extra evidence. Use the types your business already
-cares about.
-
-**What this can't tell you:** a win rate says which answer judges preferred, not
-whether either answer was acceptable. B can win most comparisons and still give
-a few harmful answers. Test for those separately.
+Use the types your business already cares about, or leave out `by` to treat all
+prompts alike. A rare disaster may not appear in your sample at all: with no
+failures in 300 prompts, the true rate could still be 1%. Test for the failures
+you can't afford directly.
 
 ## How did the judge pick the winner?
 
@@ -300,10 +342,13 @@ level.
 ## API reference
 
 ### `compare`
-`compare(data, current=, candidate=, by=, mix=None, tolerance=0.05, confidence=0.95)`
+`compare(data, current=, candidate=, by=None, score=None, mix=None, tolerance=0.05, confidence=0.95)`
 - `.decision` — "switch", "stay", "route" or "test more"
-- `.by_type` — table of prompts, share, win_rate, low, high and verdict
-- `.win_rate`, `.low`, `.high` — the candidate on your whole mix
+- `.by_type` — for each type: prompts, share, estimate, low, high and verdict.
+  The estimate is `current`, `candidate` and `change` for results, or `win_rate`
+  for verdicts
+- `.overall` — the same estimate for your whole mix
+- `.regressions` — prompts that got worse, by `prompt_id` (None for verdicts)
 
 ### `TournamentGraph`
 Build a directed tournament graph and compute SCC structure.

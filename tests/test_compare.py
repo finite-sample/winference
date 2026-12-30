@@ -41,8 +41,9 @@ def test_clear_loss_on_one_type_means_route():
         "cancellation": "worse",
     }
     expected = 0.7 * 240 / 400 + 0.2 * 177 / 340 + 0.1 * 18 / 60
-    assert result.win_rate == pytest.approx(expected)
-    assert result.low < expected < result.high
+    assert result.overall["win_rate"] == pytest.approx(expected)
+    assert result.overall["low"] < expected < result.overall["high"]
+    assert result.regressions is None
     assert "Keep A for cancellation" in str(result)
 
 
@@ -75,8 +76,8 @@ def test_interval_matches_scipy_wilson():
 def test_one_type_overall_equals_that_type():
     result = _compare({"x": (18, 0, 60)})
     row = result.by_type.loc["x"]
-    assert (result.win_rate, result.low, result.high) == pytest.approx(
-        (row["win_rate"], row["low"], row["high"])
+    assert result.overall.tolist() == pytest.approx(
+        row[["win_rate", "low", "high"]].tolist()
     )
 
 
@@ -101,7 +102,7 @@ def test_rows_count_separately_without_prompt_id():
 def test_default_mix_is_the_share_of_prompts():
     result = _compare({"x": (30, 0, 30), "y": (0, 0, 10)})
     assert result.by_type["share"].to_dict() == {"x": 0.75, "y": 0.25}
-    assert result.win_rate == pytest.approx(0.75)
+    assert result.overall["win_rate"] == pytest.approx(0.75)
 
 
 def test_mix_is_normalized():
@@ -114,8 +115,8 @@ def test_swapping_the_models_mirrors_the_rates():
     table = _table(SUPPORT)
     b = compare(table, current="A", candidate="B", by="type")
     a = compare(table, current="B", candidate="A", by="type")
-    assert a.win_rate == pytest.approx(1 - b.win_rate)
-    assert a.low == pytest.approx(1 - b.high)
+    assert a.overall["win_rate"] == pytest.approx(1 - b.overall["win_rate"])
+    assert a.overall["low"] == pytest.approx(1 - b.overall["high"])
 
 
 def test_other_models_are_ignored():
@@ -152,3 +153,116 @@ def test_invalid_input(change, options, message):
     arguments = {"current": "A", "candidate": "B", "by": "type"} | options
     with pytest.raises(ValueError, match=message):
         compare(change(_table(SUPPORT)), **arguments)
+
+
+def _results(cells):
+    """Build rows from {type: (both pass, only A, only B, neither)}."""
+    rows = []
+    for kind, counts in cells.items():
+        outcomes = [(1, 1), (1, 0), (0, 1), (0, 0)]
+        pairs = [o for o, n in zip(outcomes, counts, strict=True) for _ in range(n)]
+        for i, pair in enumerate(pairs):
+            for model, passed in zip("AB", pair, strict=True):
+                rows.append((f"{kind}{i}", kind, model, bool(passed)))
+    return pd.DataFrame(rows, columns=["prompt_id", "type", "model", "passed"])
+
+
+PASSED = {"billing": (355, 9, 17, 19), "cancellation": (103, 29, 3, 15)}
+
+
+def _compare_results(data, **options):
+    arguments = {"current": "A", "candidate": "B", "by": "type", "score": "passed"}
+    return compare(data, **(arguments | options))
+
+
+def test_pass_rates_route_and_list_regressions():
+    result = _compare_results(_results(PASSED))
+    assert result.decision == "route"
+    billing = result.by_type.loc["billing"]
+    assert billing[["current", "candidate", "change"]].tolist() == pytest.approx(
+        [364 / 400, 372 / 400, 8 / 400]
+    )
+    assert result.by_type["verdict"].tolist() == ["no worse", "worse"]
+    assert len(result.regressions) == 9 + 29
+    assert result.regressions["type"].value_counts()["cancellation"] == 29
+    assert result.regressions.index.name == "prompt_id"
+    assert "38 prompts got worse and 20 got better" in str(result)
+
+
+def test_no_failures_on_few_prompts_is_not_proof():
+    few = _compare_results(_results({"x": (20, 0, 0, 0)}))
+    many = _compare_results(_results({"x": (200, 0, 0, 0)}))
+    assert (few.decision, many.decision) == ("test more", "switch")
+    assert few.regressions.empty
+
+
+def test_change_range_with_only_losses_matches_wilson():
+    row = _compare_results(_results({"x": (42, 18, 0, 0)})).by_type.loc["x"]
+    loss = stats.binomtest(18, 60).proportion_ci(method="wilson")
+    gain = stats.binomtest(0, 60).proportion_ci(method="wilson")
+    assert row["low"] == pytest.approx(-loss.high)
+    expected = -0.3 + ((0.3 - loss.low) ** 2 + gain.high**2) ** 0.5
+    assert row["high"] == pytest.approx(expected)
+
+
+def test_swapping_models_reverses_the_change():
+    data = _results(PASSED)
+    b, a = _compare_results(data), _compare_results(data, current="B", candidate="A")
+    assert a.overall["change"] == pytest.approx(-b.overall["change"])
+    assert a.overall["low"] == pytest.approx(-b.overall["high"])
+
+
+def test_every_prompt_better():
+    result = _compare_results(_results({"x": (0, 0, 50, 0)}))
+    assert result.overall["change"] == 1
+    assert result.overall["high"] == pytest.approx(1)
+    assert result.decision == "switch"
+
+
+def test_mix_weights_the_overall_change():
+    mix = {"billing": 0.9, "cancellation": 0.1}
+    result = _compare_results(_results(PASSED), mix=mix)
+    assert result.overall["change"] == pytest.approx(0.9 * 0.02 + 0.1 * -26 / 150)
+
+
+def test_repeated_runs_are_averaged():
+    data = _results(PASSED)
+    tripled = _compare_results(pd.concat([data] * 3))
+    pd.testing.assert_frame_equal(tripled.by_type, _compare_results(data).by_type)
+
+
+def test_worst_regressions_come_first():
+    data = pd.DataFrame(
+        {
+            "prompt_id": [1, 1, 2, 2, 3, 3],
+            "model": ["A", "B"] * 3,
+            "passed": [0.9, 0.7, 1.0, 0.1, 0.5, 0.6],
+        }
+    )
+    result = _compare_results(data, by=None)
+    assert result.regressions.index.tolist() == [2, 1]
+    assert result.regressions["change"].tolist() == pytest.approx([-0.9, -0.2])
+
+
+def test_types_are_optional():
+    data = _results(PASSED).drop(columns="type")
+    assert _compare_results(data, by=None).by_type.index.tolist() == ["all"]
+    verdicts = compare(_table(SUPPORT), current="A", candidate="B")
+    assert verdicts.by_type["prompts"].tolist() == [800]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda t: t.drop(columns="prompt_id"), "missing columns: prompt_id"),
+        (lambda t: t.iloc[1:], "1 prompts lack a result for both"),
+        (lambda t: t.assign(passed="yes"), "True or False"),
+        (lambda t: t.assign(passed=5), "from 0 to 1"),
+        (lambda t: t.assign(passed=float("nan")), "missing values"),
+        (lambda t: t.assign(prompt_id=1), "one type"),
+        (lambda t: t.assign(model="C"), "No results"),
+    ],
+)
+def test_invalid_results(change, message):
+    with pytest.raises(ValueError, match=message):
+        _compare_results(change(_results(PASSED)))

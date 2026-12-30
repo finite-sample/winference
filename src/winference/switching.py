@@ -1,8 +1,8 @@
-"""Can I switch models without making any part of my work worse?
+"""You changed the model or the prompt. What got worse?
 
-An overall win rate can hide a loss on one type of prompt. ``compare`` checks
+An overall average can hide a loss on one type of prompt. ``compare`` checks
 each type separately and recommends switching, staying, routing by type, or
-testing more.
+testing more. It takes pass/fail results, scores or head-to-head verdicts.
 """
 
 from collections.abc import Mapping
@@ -21,55 +21,79 @@ NO_WORSE, WORSE, UNCLEAR = "no worse", "worse", "can't tell"
 class Comparison:
     """Result of ``compare``. Print it for a summary.
 
-    ``decision`` is "switch", "stay", "route" or "test more". ``by_type`` has
-    one row per type with prompts, share, win_rate, low, high and verdict.
-    ``win_rate``, ``low`` and ``high`` describe the candidate on the whole mix.
+    ``decision`` is "switch", "stay", "route" or "test more".
+
+    ``by_type`` has one row per type with prompts, share, the estimate, its
+    low and high, and a verdict. ``overall`` has the estimate for the whole
+    mix. The estimate is win_rate for verdicts. For results it is current,
+    candidate and change.
+
+    ``regressions`` lists the prompts where the candidate scored lower, worst
+    first. It is None for verdicts.
     """
 
     current: str
     candidate: str
     decision: str
     by_type: pd.DataFrame
-    win_rate: float
-    low: float
-    high: float
+    overall: pd.Series
+    regressions: pd.DataFrame | None
+    improved: int | None
     tolerance: float
     confidence: float
 
+    def _types(self, verdict: str) -> str:
+        verdicts = self.by_type["verdict"].tolist()
+        found = zip(self.by_type.index, verdicts, strict=True)
+        return ", ".join(str(kind) for kind, value in found if value == verdict)
+
     def __str__(self) -> str:
         """Return the decision, its reason and the evidence for each type."""
-
-        def types(verdict: str) -> str:
-            verdicts = self.by_type["verdict"].tolist()
-            found = zip(self.by_type.index, verdicts, strict=True)
-            return ", ".join(str(kind) for kind, value in found if value == verdict)
-
+        scope = "" if len(self.by_type) == 1 else " on every type"
         reason = {
-            "switch": f"{self.candidate} is no worse on every type.",
-            "stay": f"{self.candidate} is worse on every type.",
-            "route": f"Keep {self.current} for {types(WORSE)}.",
-            "test more": f"Not enough evidence for {types(UNCLEAR)}.",
+            "switch": f"{self.candidate} is no worse{scope}.",
+            "stay": f"{self.candidate} is worse{scope}.",
+            "route": f"Keep {self.current} for {self._types(WORSE)}.",
+            "test more": f"Not enough evidence for {self._types(UNCLEAR)}.",
         }[self.decision]
-        table = pd.DataFrame(
-            {
-                "prompts": self.by_type["prompts"],
-                f"{self.candidate} wins": self.by_type["win_rate"].map("{:.0%}".format),
-                f"{self.confidence:.0%} range": [
-                    f"{low:.0%}-{high:.0%}"
-                    for low, high in zip(
-                        self.by_type["low"], self.by_type["high"], strict=True
-                    )
-                ],
-                "verdict": self.by_type["verdict"],
-            }
-        ).rename_axis(None)
-        return (
-            f"{self.candidate} vs {self.current}: {self.decision.upper()}. {reason}\n\n"
-            f"{table.to_string()}\n\n"
-            f"On your mix, {self.candidate} wins {self.win_rate:.0%} "
-            f"({self.low:.0%}-{self.high:.0%}). Ties count as half a win.\n"
-            f"No worse means a win rate above {0.5 - self.tolerance:.0%}."
+        rows, total = self.by_type, self.overall
+        table = pd.DataFrame({"prompts": rows["prompts"]})
+        spans = list(zip(rows["low"], rows["high"], strict=True))
+        if self.regressions is None:
+            table[f"{self.candidate} wins"] = rows["win_rate"].map("{:.0%}".format)
+            ranges = [f"{low:.0%}-{high:.0%}" for low, high in spans]
+            notes = [
+                f"On your mix, {self.candidate} wins {total['win_rate']:.0%} "
+                f"({total['low']:.0%}-{total['high']:.0%}). "
+                "Ties count as half a win.",
+                f"No worse means a win rate above {0.5 - self.tolerance:.0%}.",
+            ]
+        else:
+            table[self.current] = rows["current"].map("{:.0%}".format)
+            table[self.candidate] = rows["candidate"].map("{:.0%}".format)
+            table["change"] = rows["change"].map(_points)
+            ranges = [f"{_points(low)} to {_points(high)}" for low, high in spans]
+            notes = [
+                f"On your mix, the change is {_points(total['change'])} points "
+                f"({_points(total['low'])} to {_points(total['high'])}).",
+                f"{len(self.regressions)} prompts got worse and {self.improved} "
+                "got better. See result.regressions.",
+                f"No worse means a drop of less than {100 * self.tolerance:g} points.",
+            ]
+        table[f"{self.confidence:.0%} range"] = ranges
+        table["verdict"] = rows["verdict"]
+        return "\n".join(
+            [
+                f"{self.candidate} vs {self.current}: {self.decision.upper()}. "
+                f"{reason}\n",
+                f"{table.rename_axis(None).to_string()}\n",
+                *notes,
+            ]
         )
+
+
+def _points(change: Any) -> str:
+    return f"{round(100 * change):+d}"
 
 
 def _wilson(
@@ -87,23 +111,65 @@ def _wilson(
     return center - half, center + half
 
 
-def _candidate_scores(
-    data: pd.DataFrame, current: str, candidate: str, by: str
-) -> pd.DataFrame:
-    """Return one candidate score per prompt, with its type."""
-    has_prompt = "prompt_id" in data.columns
-    columns = [by, "model_a", "model_b", "winner"] + ["prompt_id"] * has_prompt
+def _change_interval(
+    gain: NDArray[np.float64],
+    loss: NDArray[np.float64],
+    n: NDArray[np.int_],
+    confidence: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Interval for the mean change, from mean gain and mean loss per prompt.
+
+    Combines the two Wilson intervals (Zou and Donner 2008), allowing for the
+    correlation of gains and losses, since a prompt cannot do both. The usual
+    paired t interval has zero width when no prompt changes, which would call
+    a handful of unchanged prompts proof.
+    """
+    gain_low, gain_high = _wilson(gain, n, confidence)
+    loss_low, loss_high = _wilson(loss, n, confidence)
+    room = (1 - gain) * (1 - loss)
+    correlation = -np.sqrt(
+        np.divide(gain * loss, room, out=np.zeros_like(room), where=room > 0)
+    )
+
+    def width(a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.float64]:
+        return np.sqrt(a**2 + b**2 - 2 * correlation * a * b)
+
+    change = gain - loss
+    return (
+        change - width(gain - gain_low, loss_high - loss),
+        change + width(gain_high - gain, loss - loss_low),
+    )
+
+
+def _select(data: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     missing = [column for column in columns if column not in data.columns]
     if missing:
         msg = f"data is missing columns: {', '.join(missing)}"
         raise ValueError(msg)
+    return data.loc[:, columns]
 
+
+def _type_of_prompt(rows: pd.DataFrame, by: str | None, prompt: Any) -> pd.Series:
+    kind = np.full(len(rows), "all") if by is None else rows[by].to_numpy()
+    kinds = pd.Series(kind).groupby(np.asarray(prompt), sort=False)
+    if np.any(kinds.nunique() > 1):
+        msg = "Each prompt_id must have one type"
+        raise ValueError(msg)
+    return kinds.first()
+
+
+def _from_verdicts(
+    data: pd.DataFrame, current: str, candidate: str, by: str | None
+) -> pd.DataFrame:
+    """Return the candidate's win rate on each prompt, with its type."""
+    has_prompt = "prompt_id" in data.columns
+    columns = ["model_a", "model_b", "winner", *([] if by is None else [by])]
+    rows = _select(data, columns + ["prompt_id"] * has_prompt)
     models = [current, candidate]
-    rows = data.loc[
-        data["model_a"].isin(models)
-        & data["model_b"].isin(models)
-        & (data["model_a"] != data["model_b"]),
-        columns,
+    rows = rows.loc[
+        rows["model_a"].isin(models)
+        & rows["model_b"].isin(models)
+        & (rows["model_a"] != rows["model_b"])
     ]
     if rows.empty:
         msg = f"No comparisons between {current} and {candidate}"
@@ -117,13 +183,77 @@ def _candidate_scores(
         raise ValueError(msg)
 
     prompt = rows["prompt_id"].to_numpy() if has_prompt else np.arange(len(rows))
-    scores = pd.DataFrame(
-        {"type": rows[by].to_numpy(), "prompt": prompt, "score": score.to_numpy()}
-    ).groupby("prompt", sort=False)
-    if np.any(scores["type"].nunique() > 1):
-        msg = "Each prompt_id must have one type"
+    win_rate = pd.Series(score.to_numpy()).groupby(prompt, sort=False).mean()
+    return pd.DataFrame(
+        {"type": _type_of_prompt(rows, by, prompt), "win_rate": win_rate}
+    )
+
+
+def _from_results(
+    data: pd.DataFrame, current: str, candidate: str, by: str | None, score: str
+) -> pd.DataFrame:
+    """Return both models' mean score on each prompt, with its type."""
+    rows = _select(data, ["prompt_id", "model", score, *([] if by is None else [by])])
+    rows = rows.loc[rows["model"].isin([current, candidate])]
+    if rows.empty:
+        msg = f"No results for {current} or {candidate}"
         raise ValueError(msg)
-    return scores.agg(type=("type", "first"), score=("score", "mean"))
+    if rows.isna().to_numpy().any():
+        msg = "Results have missing values"
+        raise ValueError(msg)
+    if not pd.api.types.is_numeric_dtype(rows[score]):
+        msg = f"{score} must be True or False, or a number from 0 to 1"
+        raise ValueError(msg)
+    values = rows[score].astype(float)
+    if not values.between(0, 1).all():
+        msg = f"{score} must be from 0 to 1. Rescale it first"
+        raise ValueError(msg)
+
+    means = (
+        values.groupby([rows["prompt_id"], rows["model"]], sort=False)
+        .mean()
+        .unstack()
+        .reindex(columns=[current, candidate])
+    )
+    unpaired = int(means.isna().any(axis=1).sum())
+    if unpaired:
+        msg = (
+            f"{unpaired} prompts lack a result for both {current} and {candidate}. "
+            "Drop them, or score a failed run as 0"
+        )
+        raise ValueError(msg)
+    return pd.DataFrame(
+        {
+            "type": _type_of_prompt(rows, by, rows["prompt_id"]),
+            "current": means[current],
+            "candidate": means[candidate],
+            "change": means[candidate] - means[current],
+        }
+    )
+
+
+def _shares(
+    mix: Mapping[Any, float] | None, types: Any, prompts: NDArray[np.int_]
+) -> NDArray[np.float64]:
+    if mix is None:
+        return prompts / prompts.sum()
+    if set(mix) != set(types):
+        msg = f"mix must give a share for exactly these types: {list(types)}"
+        raise ValueError(msg)
+    share = np.array([float(mix[kind]) for kind in types])
+    if not np.all(np.isfinite(share) & (share > 0)):
+        msg = "mix shares must be positive and finite"
+        raise ValueError(msg)
+    return share / share.sum()
+
+
+def _decide(verdicts: list[str]) -> str:
+    found = set(verdicts)
+    if UNCLEAR in found:
+        return "test more"
+    if found == {NO_WORSE}:
+        return "switch"
+    return "stay" if found == {WORSE} else "route"
 
 
 def compare(
@@ -131,37 +261,47 @@ def compare(
     *,
     current: str,
     candidate: str,
-    by: str,
+    by: str | None = None,
+    score: str | None = None,
     mix: Mapping[Any, float] | None = None,
     tolerance: float = 0.05,
     confidence: float = 0.95,
 ) -> Comparison:
     """Decide whether ``candidate`` can replace ``current`` on every type of prompt.
 
-    The candidate is "no worse" on a type when the whole range for its win
-    rate lies above ``0.5 - tolerance``, and "worse" when it lies below.
-    Otherwise the data can't tell. The decision is "switch" if every type is no
-    worse, "stay" if every type is worse, "route" if some are each, and "test
-    more" if any type is unclear.
+    The two can be models, or two versions of a prompt or system. Pass either:
 
-    A win rate says which answer judges preferred, not whether either answer
-    was acceptable. Check for harmful answers separately. With many types,
+    - Results: one row per prompt and model, with columns prompt_id, model and
+      the ``score`` column. Scores are True or False, or numbers from 0 to 1.
+      The estimate is the change in the mean score.
+    - Verdicts: one row per judgment, with columns model_a, model_b and winner.
+      The winner is a model name or "tie", which counts as half a win. Leave
+      ``score`` unset. The estimate is the candidate's win rate, compared with
+      an even split. Without a prompt_id column, every row counts as a
+      separate prompt.
+
+    Repeated runs or judgments of a prompt are averaged, so each prompt counts
+    once. Rows for other models are ignored.
+
+    The candidate is "no worse" on a type when the whole range for its estimate
+    lies above ``-tolerance`` (or ``0.5 - tolerance`` for a win rate), and
+    "worse" when it lies below. Otherwise the data can't tell. The decision is
+    "switch" if every type is no worse, "stay" if every type is worse, "route"
+    if some are each, and "test more" if any type is unclear. With many types,
     some will look worse by chance.
 
     Args:
-        data: One row per judgment, with columns model_a, model_b, winner and
-            the ``by`` column. The winner is a model name or "tie", which
-            counts as half a win. An optional prompt_id column averages
-            repeated judgments so each prompt counts once. Without it, every
-            row counts as a separate prompt. Rows for other models are ignored.
-        current: The model in use.
-        candidate: The model that may replace it.
-        by: Column holding the type of prompt.
+        data: Results or verdicts, as above.
+        current: The model or version in use.
+        candidate: The one that may replace it.
+        by: Column holding the type of prompt. Without it, all prompts form
+            one type.
+        score: Column holding each model's result. Leave unset for verdicts.
         mix: Share of real use for each type, rescaled to sum to 1. Defaults
             to the share of prompts in the data. It affects only the overall
-            win rate, not the decision.
-        tolerance: How far below 50% the candidate's win rate may fall and
-            still count as no worse.
+            estimate, not the decision.
+        tolerance: How large a drop still counts as no worse. 0.05 is 5
+            percentage points.
         confidence: Coverage of each range.
 
     Returns:
@@ -180,58 +320,66 @@ def compare(
         msg = "confidence must be between 0 and 1"
         raise ValueError(msg)
 
-    scores = _candidate_scores(data, current, candidate, by)
-    groups = scores.groupby("type", sort=False)["score"]
-    types = groups.size().index
-    prompts = np.asarray(groups.size(), dtype=int)
-    rate = np.asarray(groups.mean(), dtype=float)
-
-    if mix is None:
-        share = prompts.astype(float)
-    elif set(mix) != set(types):
-        msg = f"mix must give a share for exactly these types: {list(types)}"
-        raise ValueError(msg)
+    if score is None:
+        per_prompt = _from_verdicts(data, current, candidate, by)
+        measures, even = ["win_rate"], 0.5
     else:
-        share = np.array([float(mix[kind]) for kind in types])
-        if not np.all(np.isfinite(share) & (share > 0)):
-            msg = "mix shares must be positive and finite"
-            raise ValueError(msg)
-    share /= share.sum()
+        per_prompt = _from_results(data, current, candidate, by, score)
+        measures, even = ["current", "candidate", "change"], 0.0
 
-    low, high = _wilson(rate, prompts, confidence)
-    floor = 0.5 - tolerance
+    code, types = pd.factorize(per_prompt["type"])
+    prompts = np.bincount(code)
+    share = _shares(mix, types, prompts)
+
+    def mean(values: Any) -> NDArray[np.float64]:
+        return np.bincount(code, np.asarray(values, dtype=float)) / prompts
+
+    means = {name: mean(per_prompt[name]) for name in measures}
+    estimate = means[measures[-1]]
+
+    regressions, improved = None, None
+    if score is None:
+        low, high = _wilson(estimate, prompts, confidence)
+    else:
+        change = np.asarray(per_prompt["change"], dtype=float)
+        gain, loss = mean(np.maximum(change, 0)), mean(np.maximum(-change, 0))
+        low, high = _change_interval(gain, loss, prompts, confidence)
+        regressions = (
+            per_prompt.loc[change < 0]
+            .sort_values("change", kind="stable")
+            .rename(columns={"type": by or "type"})
+            .rename_axis("prompt_id")
+        )
+        improved = int(np.sum(change > 0))
+
+    floor = even - tolerance
     verdict = np.select([low > floor, high < floor], [NO_WORSE, WORSE], UNCLEAR)
-    found = set(verdict.tolist())
-    if UNCLEAR in found:
-        decision = "test more"
-    elif found == {NO_WORSE}:
-        decision = "switch"
-    elif found == {WORSE}:
-        decision = "stay"
-    else:
-        decision = "route"
 
-    # Combine the per-type Wilson ranges by the method of variance estimates
-    # recovery (Zou and Donner 2008), which keeps their asymmetry.
-    overall = float(share @ rate)
+    # Combine the ranges by type by the method of variance estimates recovery
+    # (Zou and Donner 2008), which keeps their asymmetry.
+    overall = {name: float(share @ value) for name, value in means.items()}
+    total = overall[measures[-1]]
+    overall["low"] = total - float(np.linalg.norm(share * (estimate - low)))
+    overall["high"] = total + float(np.linalg.norm(share * (high - estimate)))
+
     return Comparison(
         current=current,
         candidate=candidate,
-        decision=decision,
+        decision=_decide(verdict.tolist()),
         by_type=pd.DataFrame(
             {
                 "prompts": prompts,
                 "share": share,
-                "win_rate": rate,
+                **means,
                 "low": low,
                 "high": high,
                 "verdict": verdict,
             },
-            index=types.rename(by),
+            index=pd.Index(types, name=by or "type"),
         ),
-        win_rate=overall,
-        low=overall - float(np.linalg.norm(share * (rate - low))),
-        high=overall + float(np.linalg.norm(share * (high - rate))),
+        overall=pd.Series(overall),
+        regressions=regressions,
+        improved=improved,
         tolerance=tolerance,
         confidence=confidence,
     )

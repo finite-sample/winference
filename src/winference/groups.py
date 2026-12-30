@@ -9,7 +9,9 @@ The formal test is a likelihood-ratio test:
     H0: theta_{i,k} = theta_i  for all i, k   (homogeneous)
     H1: theta_{i,k} free                       (heterogeneous)
 
-    Lambda = -2(l0 - l1)  ~  chi2  with (K-1)(N-1) degrees of freedom.
+    Lambda = -2(l0 - l1). The degrees of freedom equal the sum of the
+    group design ranks minus the pooled design rank. This reduces to
+    (K-1)(N-1) when all K groups connect all N models.
 """
 
 from collections import Counter
@@ -18,6 +20,7 @@ from typing import Self
 import numpy as np
 from numpy.typing import NDArray
 from scipy import stats
+from scipy.cluster.hierarchy import DisjointSet
 
 from winference.bradley_terry import BradleyTerry
 
@@ -41,7 +44,13 @@ class GroupTest:
         Args:
             models: Model names, in the order used for indexing.
             groups: Group/category labels a comparison can belong to.
+
+        Raises:
+            ValueError: For duplicate model or group names.
         """
+        if len(set(models)) != len(models) or len(set(groups)) != len(groups):
+            msg = "Model and group names must be unique within each list"
+            raise ValueError(msg)
         self.models = list(models)
         self.groups = list(groups)
         self.n_models = len(models)
@@ -75,10 +84,21 @@ class GroupTest:
             Self for method chaining.
 
         Raises:
-            ValueError: If comparisons and group_labels have different lengths.
+            ValueError: For empty, unpaired or undeclared group data, or a
+                negative or nonfinite regularization strength.
         """
         if len(comparisons) != len(group_labels):
             msg = "comparisons and group_labels must have same length"
+            raise ValueError(msg)
+
+        if not np.isfinite(reg) or reg < 0:
+            msg = "Regularization must be finite and nonnegative"
+            raise ValueError(msg)
+        if not comparisons:
+            msg = "At least one comparison is required"
+            raise ValueError(msg)
+        if set(group_labels).difference(self.groups):
+            msg = "Comparison has an unknown group label"
             raise ValueError(msg)
 
         self.bt_null = BradleyTerry(self.models)
@@ -90,15 +110,15 @@ class GroupTest:
             g_comps = [
                 c for c, gl in zip(comparisons, group_labels, strict=True) if gl == g
             ]
-            if len(g_comps) < self.n_models:
+            if not g_comps:
                 continue
             self._group_comparisons[g] = g_comps
             bt_g = BradleyTerry(self.models)
             bt_g.fit(g_comps, reg=reg)
             self.bt_per_group[g] = bt_g
 
-        self._comparisons = comparisons
-        self._group_labels = group_labels
+        self._comparisons = list(comparisons)
+        self._group_labels = list(group_labels)
         return self
 
     def _loglik(
@@ -112,43 +132,49 @@ class GroupTest:
             ll += np.log(p) if w else np.log(1 - p)
         return float(ll)
 
+    def _rank(self, rows: list[tuple[str, str, bool]]) -> int:
+        """Each connected set of models has one arbitrary strength offset."""
+        components = DisjointSet(self.models)
+        for a, b, _ in rows:
+            components.merge(a, b)
+        return self.n_models - components.n_subsets
+
     def test_result(self) -> dict[str, float | int | bool]:
         """Likelihood-ratio test for group heterogeneity.
+
+        Both fits use all rows. Only estimable group differences contribute
+        degrees of freedom. With no shared contrast the result is neutral.
+        The chi-square approximation assumes adequate data and interior
+        probabilities. Sparse groups, separation or substantial regularization
+        can make the approximation unreliable.
 
         Returns:
             Dict with keys: statistic (LRT statistic Lambda), df (degrees of freedom),
             p_value (p-value under chi2 null), reject_at_05 (bool).
 
         Raises:
-            RuntimeError: If fit() has not been called.
+            RuntimeError: If fit() has not been called or a likelihood
+                is nonfinite.
         """
         if self.bt_null is None:
             msg = "Call .fit() first"
             raise RuntimeError(msg)
 
         ll_null = self._loglik(self.bt_null, self._comparisons)
-
         ll_alt = 0.0
-        for g, bt_g in self.bt_per_group.items():
-            ll_alt += self._loglik(bt_g, self._group_comparisons[g])
-        for g in self.groups:
-            if g not in self.bt_per_group:
-                g_comps = [
-                    c
-                    for c, gl in zip(self._comparisons, self._group_labels, strict=True)
-                    if gl == g
-                ]
-                ll_alt += self._loglik(self.bt_null, g_comps)
+        df = -self._rank(self._comparisons)
+        for group, rows in self._group_comparisons.items():
+            ll_alt += self._loglik(self.bt_per_group[group], rows)
+            df += self._rank(rows)
 
-        lrt = -2 * (ll_null - ll_alt)
-        K = len(self.bt_per_group)
-        N = self.n_models
-        df = (K - 1) * (N - 1)
-
+        if not np.isfinite(ll_null) or not np.isfinite(ll_alt):
+            msg = "Nonfinite group likelihood"
+            raise RuntimeError(msg)
+        lrt = max(0.0, 2 * (ll_alt - ll_null))
         if df <= 0:
             return {"statistic": 0.0, "df": 0, "p_value": 1.0, "reject_at_05": False}
 
-        p_value = float(1 - stats.chi2.cdf(lrt, df))
+        p_value = float(stats.chi2.sf(lrt, df))
         return {
             "statistic": float(lrt),
             "df": df,

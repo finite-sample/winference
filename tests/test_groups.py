@@ -56,6 +56,33 @@ class TestGroupTestResult:
         with pytest.raises(RuntimeError):
             gt.test_result()
 
+    def test_result_has_required_keys(self) -> None:
+        gt = GroupTest(models=["A", "B", "C"], groups=["x", "y"])
+        comparisons = [("A", "B", True), ("B", "C", True), ("A", "C", True)] * 10
+        group_labels = ["x"] * 15 + ["y"] * 15
+        gt.fit(comparisons, group_labels)
+        result = gt.test_result()
+        assert result._fields == ("win_rates", "ranking_fit", "group_rankings")
+        for check in result:
+            assert check._fields == ("statistic", "df", "p_value", "min_expected")
+
+    def test_statistic_nonnegative(self) -> None:
+        gt = GroupTest(models=["A", "B", "C"], groups=["x", "y"])
+        comparisons = [("A", "B", True), ("B", "C", True), ("A", "C", True)] * 10
+        group_labels = ["x"] * 15 + ["y"] * 15
+        gt.fit(comparisons, group_labels)
+        result = gt.test_result()
+        assert all(check.statistic >= 0 for check in result)
+
+    def test_p_value_in_range(self) -> None:
+        gt = GroupTest(models=["A", "B", "C"], groups=["x", "y"])
+        comparisons = [("A", "B", True), ("B", "C", True), ("A", "C", True)] * 10
+        group_labels = ["x"] * 15 + ["y"] * 15
+        gt.fit(comparisons, group_labels)
+        result = gt.test_result()
+        assert [check.df for check in result] == [3, 2, 2]
+        assert all(0 <= check.p_value <= 1 for check in result)
+
 
 class TestPerGroupStrengths:
     def test_returns_dict(self) -> None:

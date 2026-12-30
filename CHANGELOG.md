@@ -17,10 +17,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `compare`, which checks whether a new model or prompt can replace the current
-  one without losing on any type of request, and recommends switching, staying,
+- `compare`, a Pareto release check. It tests whether a new version is no worse
+  on every type of case and better on at least one, and recommends shipping,
   routing or testing more. It takes pass/fail results or scores and lists the
-  prompts that got worse, or takes head-to-head verdicts with ties.
+  cases that got worse, or takes head-to-head verdicts with ties. Verdicts allow
+  for the number of types.
 - `GroupTest.pair_counts`, the number of comparisons per pair and group.
 
 ### Fixed

@@ -1,5 +1,5 @@
 <!-- py-canon:title:start -->
-# winference: Win rate calibration under non-transitivity
+# winference: Pareto release checks
 <!-- py-canon:title:end -->
 
 [![CI](https://github.com/finite-sample/winference/actions/workflows/ci.yml/badge.svg)](https://github.com/finite-sample/winference/actions/workflows/ci.yml)
@@ -10,35 +10,40 @@
 
 
 <!-- guide-start -->
-You changed the model or the prompt. **What got worse?**
+**Ship a new version only when no type of case gets worse and at least one gets
+better.**
 
-An overall average can't tell you. The new version can pass more tests in total
-and still fail badly on the one type of request that matters most. `compare`
-checks each type separately, then says whether to switch.
+An overall average can't tell you that. A new version can do better in total and
+still fail badly on the one type of case that matters most. `compare` runs both
+versions' results through a check on each type, then says whether to ship.
+
+It works for anything you can run on the same cases twice: a new model or prompt,
+a search ranker, a document parser, a fraud rule. It is for testing before
+release, not for a live A/B test, where each user sees only one version.
 
 ```bash
 pip install winference
 ```
 
-## If each answer passed or failed
+## If each result passed or failed
 
-Bring one row per prompt and version: what you ran, the type of request, and
-whether the answer was acceptable.
+Bring one row per case and version: what you ran, the type of case, and whether
+the result was acceptable.
 
 ```python
 import pandas as pd
 from winference import compare
 
-# Made-up counts of prompts where (both pass, only old, only new, neither).
-counts = {"billing": (355, 9, 17, 19), "cancellation": (103, 29, 3, 15)}
+# Made-up counts of cases where (both pass, only old, only new, neither).
+counts = {"billing": (320, 16, 44, 20), "cancellation": (103, 29, 3, 15)}
 outcomes = [(True, True), (True, False), (False, True), (False, False)]
 results = pd.DataFrame(
     [
-        {"prompt_id": f"{kind}-{case}-{i}", "type": kind, "model": m, "passed": p}
+        {"case_id": f"{kind}-{k}-{i}", "type": kind, "version": v, "passed": p}
         for kind, cells in counts.items()
-        for case, n in enumerate(cells)
+        for k, n in enumerate(cells)
         for i in range(n)
-        for m, p in zip(["old", "new"], outcomes[case])
+        for v, p in zip(["old", "new"], outcomes[k])
     ]
 )
 
@@ -47,26 +52,27 @@ print(result)
 ```
 
 ```text
-new vs old: ROUTE. Keep old for cancellation.
+new vs old: ROUTE. Keep old for cancellation. Better on billing.
 
-              prompts  old  new change   95% range   verdict
-billing           400  91%  93%     +2    -1 to +5  no worse
-cancellation      150  88%  71%    -17  -25 to -10     worse
+              cases  old  new change   95% range verdict
+billing         400  84%  91%     +7   +3 to +11  better
+cancellation    150  88%  71%    -17  -25 to -10   worse
 
-On your mix, the change is -3 points (-6 to -1).
-38 prompts got worse and 20 got better. See result.regressions.
+On your mix, the change is +0 points (-3 to +4).
+45 cases got worse and 47 got better. See result.regressions.
 No worse means a drop of less than 5 points.
+Better and no worse allow for checking 2 types. Ranges do not.
 ```
 
-`result.regressions` lists the prompts that got worse, worst first. Read those
+`result.regressions` lists the cases that got worse, worst first. Read those
 before anything else. They show what broke, and often how to fix it.
 
-`score` can also be a number from 0 to 1. If you ran a prompt several times,
-keep every run and `compare` averages them.
+`score` can also be a number from 0 to 1. If you ran a case several times, keep
+every run and `compare` averages them.
 
-## If a judge picked the better answer
+## If a judge picked the better result
 
-Bring one row per judgment, with `model_a`, `model_b` and `winner` (a model
+Bring one row per judgment, with `version_a`, `version_b` and `winner` (a version
 name or `"tie"`).
 
 ```python
@@ -74,7 +80,7 @@ name or `"tie"`).
 counts = {"billing": (240, 160), "technical": (177, 163), "cancellation": (18, 42)}
 verdicts = pd.DataFrame(
     [
-        {"type": kind, "model_a": "A", "model_b": "B", "winner": winner}
+        {"type": kind, "version_a": "A", "version_b": "B", "winner": winner}
         for kind, wins in counts.items()
         for winner, n in zip("BA", wins)
         for _ in range(n)
@@ -86,38 +92,49 @@ print(compare(verdicts, current="A", candidate="B", by="type", mix=mix))
 ```
 
 ```text
-B vs A: ROUTE. Keep A for cancellation.
+B vs A: ROUTE. Keep A for cancellation. Better on billing.
 
-              prompts B wins 95% range   verdict
-billing           400    60%   55%-65%  no worse
-technical         340    52%   47%-57%  no worse
-cancellation       60    30%   20%-43%     worse
+              cases B wins 95% range   verdict
+billing         400    60%   55%-65%    better
+technical       340    52%   47%-57%  no worse
+cancellation     60    30%   20%-43%     worse
 
 On your mix, B wins 55% (52%-59%). Ties count as half a win.
 No worse means a win rate above 45%.
+Better and no worse allow for checking 3 types. Ranges do not.
 ```
 
-Add a `prompt_id` column if a prompt was judged more than once, so that repeats
-don't pass for extra evidence. A verdict says which answer the judge preferred,
-not whether either was acceptable. If you can mark answers pass or fail, do.
+Add a `case_id` column if a case was judged more than once, so that repeats don't
+pass for extra evidence. A verdict says which result the judge preferred, not
+whether either was acceptable. If you can mark results pass or fail, do.
 
 ## What the decision means
 
 | Decision | When |
 |---|---|
-| **Switch** | The new version is no worse on every type |
-| **Stay** | It is worse on every type |
-| **Route** | It is no worse on some types and worse on others |
+| **Ship** | No type is worse and at least one is better |
+| **Safe** | No type is worse, but none is clearly better. Ship if it is cheaper or simpler |
+| **Route** | Some types are worse and the rest are not. Use each version where it holds up |
+| **Don't ship** | Every type is worse |
 | **Test more** | The data can't tell on at least one type |
 
-"No worse" means the whole range rules out a drop of more than 5 points. Set
-`tolerance` to change that. `mix` gives each type's share of your real traffic
-and affects only the overall number.
+"No worse" means the data rule out a drop of more than 5 points. Set `tolerance`
+to change that. `mix` gives each type's share of your real traffic and affects
+only the overall number.
 
-Use the types your business already cares about, or leave out `by` to treat all
-prompts alike. A rare disaster may not appear in your sample at all: with no
-failures in 300 prompts, the true rate could still be 1%. Test for the failures
-you can't afford directly.
+**Use a few types that matter, not dozens.** Checking many types gives luck more
+chances, so "better" and "no worse" demand stronger evidence as types are added.
+And every type has to pass: if each of 10 types has an 80% chance of passing when
+nothing is wrong, all 10 pass only 11% of the time.
+
+**What this won't catch**
+
+- **Rare disasters.** With no failures in 300 cases, the true rate could still
+  be 1%. Test directly for the failures you can't afford.
+- **Repeated looks.** Decide how many cases to run before you start. Checking
+  until it says ship will eventually get you a false one.
+- **The best of many.** If you try 20 versions and pick the winner, confirm it on
+  fresh cases.
 
 ## How did the judge pick the winner?
 
@@ -343,12 +360,12 @@ level.
 
 ### `compare`
 `compare(data, current=, candidate=, by=None, score=None, mix=None, tolerance=0.05, confidence=0.95)`
-- `.decision` — "switch", "stay", "route" or "test more"
-- `.by_type` — for each type: prompts, share, estimate, low, high and verdict.
+- `.decision` — "ship", "safe", "route", "don't ship" or "test more"
+- `.by_type` — for each type: cases, share, estimate, low, high and verdict.
   The estimate is `current`, `candidate` and `change` for results, or `win_rate`
   for verdicts
 - `.overall` — the same estimate for your whole mix
-- `.regressions` — prompts that got worse, by `prompt_id` (None for verdicts)
+- `.regressions` — cases that got worse, by `case_id` (None for verdicts)
 
 ### `TournamentGraph`
 Build a directed tournament graph and compute SCC structure.

@@ -8,7 +8,7 @@ module-name = "winference"
 [project]
 name = "winference"
 version = "0.2.0"
-description = "Calibrate pairwise win rates, as in LLM arenas, when preferences cycle: A beats B, B beats C, C beats A"
+description = "Pareto release checks: ship a new version only when no type of case gets worse and at least one gets better"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -18,12 +18,13 @@ authors = [
 ]
 keywords = [
     "bradley-terry",
-    "calibration",
-    "hodge-decomposition",
+    "evaluation",
     "llm-evaluation",
-    "non-transitivity",
+    "non-inferiority",
     "pairwise-comparison",
-    "win-rate",
+    "pareto",
+    "regression-testing",
+    "release",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

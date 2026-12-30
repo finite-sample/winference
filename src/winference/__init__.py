@@ -1,9 +1,9 @@
-"""winference: you changed the model or the prompt. What got worse?
+"""winference: Pareto release checks.
 
-Start with ``compare``, which checks each type of prompt separately. For many
-models, the package also provides Bradley-Terry rankings, tests for differences
-across prompt groups, and a Hodge decomposition that measures what a ranking
-leaves out.
+Ship a new version only when no type of case gets worse and at least one gets
+better. Start with ``compare``. For three or more versions, the package also
+provides Bradley-Terry rankings, tests for differences across groups, and a
+Hodge decomposition that measures what a ranking leaves out.
 """
 
 from importlib.metadata import version
@@ -17,12 +17,12 @@ from winference.calibration import (
 )
 from winference.groups import GroupCalibrator, GroupTest
 from winference.hodge import HodgeDecomposition
+from winference.release import Comparison, compare
 from winference.simulate import (
     simulate_heterogeneous,
     simulate_rock_paper_scissors,
     simulate_transitive,
 )
-from winference.switching import Comparison, compare
 from winference.tournament import TournamentGraph
 
 __version__ = version("winference")

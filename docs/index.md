@@ -1,6 +1,7 @@
 # winference
 
-**Win rate calibration under non-transitivity.**
+**Pareto release checks.** Ship a new version only when no type of case gets worse
+and at least one gets better.
 
 ```{include} ../README.md
 :start-after: <!-- guide-start -->
@@ -11,7 +12,7 @@
 :maxdepth: 2
 :caption: API Reference
 
-api/switching
+api/release
 api/tournament
 api/bradley_terry
 api/hodge

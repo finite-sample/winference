@@ -1,10 +1,12 @@
-"""Tests for the model-switching comparison."""
+"""Tests for the Pareto release check."""
 
+import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
 
 from winference import compare
+from winference.release import _hochberg
 
 
 def _table(cells):
@@ -16,7 +18,7 @@ def _table(cells):
             pair = ("A", "B") if i % 2 else ("B", "A")
             rows.append((f"{kind}{i}", kind, *pair, winner))
     return pd.DataFrame(
-        rows, columns=["prompt_id", "type", "model_a", "model_b", "winner"]
+        rows, columns=["case_id", "type", "version_a", "version_b", "winner"]
     )
 
 
@@ -36,7 +38,7 @@ def test_clear_loss_on_one_type_means_route():
     result = _compare(SUPPORT, mix=MIX)
     assert result.decision == "route"
     assert result.by_type["verdict"].to_dict() == {
-        "billing": "no worse",
+        "billing": "better",
         "technical": "no worse",
         "cancellation": "worse",
     }
@@ -50,8 +52,10 @@ def test_clear_loss_on_one_type_means_route():
 @pytest.mark.parametrize(
     ("cells", "decision"),
     [
-        ({"x": (300, 0, 500), "y": (260, 0, 500)}, "switch"),
-        ({"x": (150, 0, 500), "y": (100, 0, 500)}, "stay"),
+        ({"x": (300, 0, 500), "y": (260, 0, 500)}, "ship"),
+        ({"x": (260, 0, 800), "y": (400, 0, 800)}, "route"),
+        ({"x": (400, 0, 800), "y": (400, 0, 800)}, "safe"),
+        ({"x": (150, 0, 500), "y": (100, 0, 500)}, "don't ship"),
         ({"x": (300, 0, 500), "y": (5, 0, 10)}, "test more"),
         ({"x": (300, 0, 500), "y": (100, 0, 500), "z": (5, 0, 10)}, "test more"),
     ],
@@ -93,10 +97,10 @@ def test_repeated_judgments_of_a_prompt_add_no_prompts():
     pd.testing.assert_frame_equal(a.by_type, b.by_type)
 
 
-def test_rows_count_separately_without_prompt_id():
-    table = _table({"x": (6, 0, 10)}).drop(columns="prompt_id")
+def test_rows_count_separately_without_case_id():
+    table = _table({"x": (6, 0, 10)}).drop(columns="case_id")
     result = compare(table, current="A", candidate="B", by="type")
-    assert result.by_type.loc["x", "prompts"] == 10
+    assert result.by_type.loc["x", "cases"] == 10
 
 
 def test_default_mix_is_the_share_of_prompts():
@@ -121,9 +125,9 @@ def test_swapping_the_models_mirrors_the_rates():
 
 def test_other_models_are_ignored():
     table = _table(SUPPORT)
-    other = table.assign(model_a="C", model_b="B", winner="C")
+    other = table.assign(version_a="C", version_b="B", winner="C")
     result = compare(pd.concat([table, other]), current="A", candidate="B", by="type")
-    assert result.by_type["prompts"].to_dict() == {
+    assert result.by_type["cases"].to_dict() == {
         "billing": 400,
         "technical": 340,
         "cancellation": 60,
@@ -136,8 +140,8 @@ def test_other_models_are_ignored():
         (lambda t: t.drop(columns="winner"), {}, "missing columns"),
         (lambda t: t.assign(winner="b"), {}, "winner"),
         (lambda t: t.assign(winner=None), {}, "missing values"),
-        (lambda t: t.assign(prompt_id=None), {}, "missing values"),
-        (lambda t: t.assign(prompt_id=1), {}, "one type"),
+        (lambda t: t.assign(case_id=None), {}, "missing values"),
+        (lambda t: t.assign(case_id=1), {}, "one type"),
         (lambda t: t, {"candidate": "Z"}, "No comparisons"),
         (lambda t: t, {"candidate": "A"}, "different"),
         (lambda t: t, {"mix": {"billing": 1}}, "mix"),
@@ -164,7 +168,7 @@ def _results(cells):
         for i, pair in enumerate(pairs):
             for model, passed in zip("AB", pair, strict=True):
                 rows.append((f"{kind}{i}", kind, model, bool(passed)))
-    return pd.DataFrame(rows, columns=["prompt_id", "type", "model", "passed"])
+    return pd.DataFrame(rows, columns=["case_id", "type", "version", "passed"])
 
 
 PASSED = {"billing": (355, 9, 17, 19), "cancellation": (103, 29, 3, 15)}
@@ -185,14 +189,14 @@ def test_pass_rates_route_and_list_regressions():
     assert result.by_type["verdict"].tolist() == ["no worse", "worse"]
     assert len(result.regressions) == 9 + 29
     assert result.regressions["type"].value_counts()["cancellation"] == 29
-    assert result.regressions.index.name == "prompt_id"
-    assert "38 prompts got worse and 20 got better" in str(result)
+    assert result.regressions.index.name == "case_id"
+    assert "38 cases got worse and 20 got better" in str(result)
 
 
 def test_no_failures_on_few_prompts_is_not_proof():
     few = _compare_results(_results({"x": (20, 0, 0, 0)}))
     many = _compare_results(_results({"x": (200, 0, 0, 0)}))
-    assert (few.decision, many.decision) == ("test more", "switch")
+    assert (few.decision, many.decision) == ("test more", "safe")
     assert few.regressions.empty
 
 
@@ -216,7 +220,7 @@ def test_every_prompt_better():
     result = _compare_results(_results({"x": (0, 0, 50, 0)}))
     assert result.overall["change"] == 1
     assert result.overall["high"] == pytest.approx(1)
-    assert result.decision == "switch"
+    assert result.decision == "ship"
 
 
 def test_mix_weights_the_overall_change():
@@ -234,8 +238,8 @@ def test_repeated_runs_are_averaged():
 def test_worst_regressions_come_first():
     data = pd.DataFrame(
         {
-            "prompt_id": [1, 1, 2, 2, 3, 3],
-            "model": ["A", "B"] * 3,
+            "case_id": [1, 1, 2, 2, 3, 3],
+            "version": ["A", "B"] * 3,
             "passed": [0.9, 0.7, 1.0, 0.1, 0.5, 0.6],
         }
     )
@@ -246,23 +250,56 @@ def test_worst_regressions_come_first():
 
 def test_types_are_optional():
     data = _results(PASSED).drop(columns="type")
-    assert _compare_results(data, by=None).by_type.index.tolist() == ["all"]
+    assert _compare_results(data, by=None).by_type.index.tolist() == ["all cases"]
     verdicts = compare(_table(SUPPORT), current="A", candidate="B")
-    assert verdicts.by_type["prompts"].tolist() == [800]
+    assert verdicts.by_type["cases"].tolist() == [800]
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda t: t.drop(columns="prompt_id"), "missing columns: prompt_id"),
-        (lambda t: t.iloc[1:], "1 prompts lack a result for both"),
+        (lambda t: t.drop(columns="case_id"), "missing columns: case_id"),
+        (lambda t: t.iloc[1:], "1 cases lack a result for both"),
         (lambda t: t.assign(passed="yes"), "True or False"),
         (lambda t: t.assign(passed=5), "from 0 to 1"),
         (lambda t: t.assign(passed=float("nan")), "missing values"),
-        (lambda t: t.assign(prompt_id=1), "one type"),
-        (lambda t: t.assign(model="C"), "No results"),
+        (lambda t: t.assign(case_id=1), "one type"),
+        (lambda t: t.assign(version="C"), "No results"),
     ],
 )
 def test_invalid_results(change, message):
     with pytest.raises(ValueError, match=message):
         _compare_results(change(_results(PASSED)))
+
+
+def test_decision_explains_what_is_already_known():
+    cells = {"x": (100, 0, 500), "y": (300, 0, 500), "z": (5, 0, 10)}
+    assert str(_compare(cells)).splitlines()[0] == (
+        "B vs A: TEST MORE. Not enough evidence for z. Already worse on x."
+    )
+
+
+def _verdicts_at(z_scores):
+    """Verdict on "no worse" for types with these z scores."""
+    z = np.array(z_scores)
+    return _hochberg(lambda level: z > stats.norm.isf(level / 2), 0.05, len(z)).tolist()
+
+
+def test_hochberg_steps():
+    # One-sided levels: 1.96 at .025, 2.24 at .0125, 2.39 at .00833.
+    assert _verdicts_at([2.0, 2.0, 2.0]) == [True, True, True]
+    assert _verdicts_at([2.0, 2.0, 1.0]) == [False, False, False]
+    assert _verdicts_at([2.3, 2.3, 1.0]) == [True, True, False]
+    assert _verdicts_at([2.3, 1.0, 1.0]) == [False, False, False]
+    assert _verdicts_at([2.5, 1.0, 1.0]) == [True, False, False]
+
+
+def test_more_types_need_stronger_evidence_of_a_gain():
+    gain, flat = (56, 0, 90), (400, 0, 800)
+    assert _compare({"x": gain}).decision == "ship"
+    many = {"x": gain} | {f"flat{i}": flat for i in range(9)}
+    result = _compare(many)
+    assert result.by_type.loc["x", "low"] > 0.5
+    assert result.by_type.loc["x", "verdict"] == "no worse"
+    assert result.decision == "safe"
+    assert "checking 10 types" in str(result)

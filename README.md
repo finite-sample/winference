@@ -1,5 +1,5 @@
 <!-- py-canon:title:start -->
-# winference: Win rate calibration under non-transitivity
+# winference: Pareto release checks
 <!-- py-canon:title:end -->
 
 [![CI](https://github.com/finite-sample/winference/actions/workflows/ci.yml/badge.svg)](https://github.com/finite-sample/winference/actions/workflows/ci.yml)
@@ -10,72 +10,131 @@
 
 
 <!-- guide-start -->
-You use model A. Model B is cheaper or newer. **Can you switch without making
-any part of your work worse?**
+**Ship a new version only when no type of case gets worse and at least one gets
+better.**
 
-An overall win rate can't tell you. B can win 52% of all comparisons and still
-lose badly on the one type of request that matters most. `compare` checks each
-type separately.
+An overall average can't tell you that. A new version can do better in total and
+still fail badly on the one type of case that matters most. `compare` runs both
+versions' results through a check on each type, then says whether to ship.
+
+It works for anything you can run on the same cases twice: a new model or prompt,
+a search ranker, a document parser, a fraud rule. It is for testing before
+release, not for a live A/B test, where each user sees only one version.
 
 ```bash
 pip install winference
 ```
 
+## If each result passed or failed
+
+Bring one row per case and version: what you ran, the type of case, and whether
+the result was acceptable.
+
 ```python
 import pandas as pd
 from winference import compare
 
-# One row per judgment. These made-up counts are (B wins, A wins).
-counts = {"billing": (240, 160), "technical": (177, 163), "cancellation": (18, 42)}
-judgments = pd.DataFrame(
+# Made-up counts of cases where (both pass, only old, only new, neither).
+counts = {"billing": (320, 16, 44, 20), "cancellation": (103, 29, 3, 15)}
+outcomes = [(True, True), (True, False), (False, True), (False, False)]
+results = pd.DataFrame(
     [
-        {"type": kind, "model_a": "A", "model_b": "B", "winner": winner}
+        {"case_id": f"{kind}-{k}-{i}", "type": kind, "version": v, "passed": p}
+        for kind, cells in counts.items()
+        for k, n in enumerate(cells)
+        for i in range(n)
+        for v, p in zip(["old", "new"], outcomes[k])
+    ]
+)
+
+result = compare(results, current="old", candidate="new", by="type", score="passed")
+print(result)
+```
+
+```text
+new vs old: ROUTE. Keep old for cancellation. Better on billing.
+
+              cases  old  new change   95% range verdict
+billing         400  84%  91%     +7   +3 to +11  better
+cancellation    150  88%  71%    -17  -25 to -10   worse
+
+On your mix, the change is +0 points (-3 to +4).
+45 cases got worse and 47 got better. See result.regressions.
+No worse means a drop of less than 5 points.
+Better and no worse allow for checking 2 types. Ranges do not.
+```
+
+`result.regressions` lists the cases that got worse, worst first. Read those
+before anything else. They show what broke, and often how to fix it.
+
+`score` can also be a number from 0 to 1. If you ran a case several times, keep
+every run and `compare` averages them.
+
+## If a judge picked the better result
+
+Bring one row per judgment, with `version_a`, `version_b` and `winner` (a version
+name or `"tie"`).
+
+```python
+# Made-up counts of (B wins, A wins).
+counts = {"billing": (240, 160), "technical": (177, 163), "cancellation": (18, 42)}
+verdicts = pd.DataFrame(
+    [
+        {"type": kind, "version_a": "A", "version_b": "B", "winner": winner}
         for kind, wins in counts.items()
         for winner, n in zip("BA", wins)
         for _ in range(n)
     ]
 )
 
-result = compare(
-    judgments,
-    current="A",
-    candidate="B",
-    by="type",
-    mix={"billing": 0.7, "technical": 0.2, "cancellation": 0.1},
-)
-print(result)
+mix = {"billing": 0.7, "technical": 0.2, "cancellation": 0.1}
+print(compare(verdicts, current="A", candidate="B", by="type", mix=mix))
 ```
 
 ```text
-B vs A: ROUTE. Keep A for cancellation.
+B vs A: ROUTE. Keep A for cancellation. Better on billing.
 
-              prompts B wins 95% range   verdict
-billing           400    60%   55%-65%  no worse
-technical         340    52%   47%-57%  no worse
-cancellation       60    30%   20%-43%     worse
+              cases B wins 95% range   verdict
+billing         400    60%   55%-65%    better
+technical       340    52%   47%-57%  no worse
+cancellation     60    30%   20%-43%     worse
 
 On your mix, B wins 55% (52%-59%). Ties count as half a win.
 No worse means a win rate above 45%.
+Better and no worse allow for checking 3 types. Ranges do not.
 ```
+
+Add a `case_id` column if a case was judged more than once, so that repeats don't
+pass for extra evidence. A verdict says which result the judge preferred, not
+whether either was acceptable. If you can mark results pass or fail, do.
+
+## What the decision means
 
 | Decision | When |
 |---|---|
-| **Switch** | B is no worse on every type |
-| **Stay** | B is worse on every type |
-| **Route** | B is no worse on some types and worse on others |
+| **Ship** | No type is worse and at least one is better |
+| **Safe** | No type is worse, but none is clearly better. Ship if it is cheaper or simpler |
+| **Route** | Some types are worse and the rest are not. Use each version where it holds up |
+| **Don't ship** | Every type is worse |
 | **Test more** | The data can't tell on at least one type |
 
-"No worse" means the whole range lies above 45%. Change that with `tolerance`,
-which is how far below an even split you can accept.
+"No worse" means the data rule out a drop of more than 5 points. Set `tolerance`
+to change that. `mix` gives each type's share of your real traffic and affects
+only the overall number.
 
-**Your data** needs the columns `model_a`, `model_b`, `winner` (a model name or
-`"tie"`) and a type. Add `prompt_id` if a prompt was judged more than once, so
-that repeats don't pass for extra evidence. Use the types your business already
-cares about.
+**Use a few types that matter, not dozens.** Checking many types gives luck more
+chances, so "better" and "no worse" demand stronger evidence as types are added.
+And every type has to pass: if each of 10 types has an 80% chance of passing when
+nothing is wrong, all 10 pass only 11% of the time.
 
-**What this can't tell you:** a win rate says which answer judges preferred, not
-whether either answer was acceptable. B can win most comparisons and still give
-a few harmful answers. Test for those separately.
+**What this won't catch**
+
+- **Rare disasters.** With no failures in 300 cases, the true rate could still
+  be 1%. Test directly for the failures you can't afford.
+- **Repeated looks.** Decide how many cases to run before you start. Checking
+  until it says ship will eventually get you a false one.
+- **The best of many.** If you try 20 versions and pick the winner, confirm it on
+  fresh cases.
 
 ## How did the judge pick the winner?
 
@@ -300,10 +359,13 @@ level.
 ## API reference
 
 ### `compare`
-`compare(data, current=, candidate=, by=, mix=None, tolerance=0.05, confidence=0.95)`
-- `.decision` — "switch", "stay", "route" or "test more"
-- `.by_type` — table of prompts, share, win_rate, low, high and verdict
-- `.win_rate`, `.low`, `.high` — the candidate on your whole mix
+`compare(data, current=, candidate=, by=None, score=None, mix=None, tolerance=0.05, confidence=0.95)`
+- `.decision` — "ship", "safe", "route", "don't ship" or "test more"
+- `.by_type` — for each type: cases, share, estimate, low, high and verdict.
+  The estimate is `current`, `candidate` and `change` for results, or `win_rate`
+  for verdicts
+- `.overall` — the same estimate for your whole mix
+- `.regressions` — cases that got worse, by `case_id` (None for verdicts)
 
 ### `TournamentGraph`
 Build a directed tournament graph and compute SCC structure.

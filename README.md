@@ -10,9 +10,72 @@
 
 
 <!-- guide-start -->
-When you run an LLM arena and report "Model A beats Model B 62% of the time,"
-is that number *calibrated*? And does it still hold when your users ask
-different questions than your evaluation set?
+You use model A. Model B is cheaper or newer. **Can you switch without making
+any part of your work worse?**
+
+An overall win rate can't tell you. B can win 52% of all comparisons and still
+lose badly on the one type of request that matters most. `compare` checks each
+type separately.
+
+```bash
+pip install winference
+```
+
+```python
+import pandas as pd
+from winference import compare
+
+# One row per judgment. These made-up counts are (B wins, A wins).
+counts = {"billing": (240, 160), "technical": (177, 163), "cancellation": (18, 42)}
+judgments = pd.DataFrame(
+    [
+        {"type": kind, "model_a": "A", "model_b": "B", "winner": winner}
+        for kind, wins in counts.items()
+        for winner, n in zip("BA", wins)
+        for _ in range(n)
+    ]
+)
+
+result = compare(
+    judgments,
+    current="A",
+    candidate="B",
+    by="type",
+    mix={"billing": 0.7, "technical": 0.2, "cancellation": 0.1},
+)
+print(result)
+```
+
+```text
+B vs A: ROUTE. Keep A for cancellation.
+
+              prompts B wins 95% range   verdict
+billing           400    60%   55%-65%  no worse
+technical         340    52%   47%-57%  no worse
+cancellation       60    30%   20%-43%     worse
+
+On your mix, B wins 55% (52%-59%). Ties count as half a win.
+No worse means a win rate above 45%.
+```
+
+| Decision | When |
+|---|---|
+| **Switch** | B is no worse on every type |
+| **Stay** | B is worse on every type |
+| **Route** | B is no worse on some types and worse on others |
+| **Test more** | The data can't tell on at least one type |
+
+"No worse" means the whole range lies above 45%. Change that with `tolerance`,
+which is how far below an even split you can accept.
+
+**Your data** needs the columns `model_a`, `model_b`, `winner` (a model name or
+`"tie"`) and a type. Add `prompt_id` if a prompt was judged more than once, so
+that repeats don't pass for extra evidence. Use the types your business already
+cares about.
+
+**What this can't tell you:** a win rate says which answer judges preferred, not
+whether either answer was acceptable. B can win most comparisons and still give
+a few harmful answers. Test for those separately.
 
 ## How did the judge pick the winner?
 
@@ -27,7 +90,13 @@ Record how you obtained the verdicts and how often the judge tied. If you
 omit ties, the estimated win rate is conditional on a decision. To measure
 agreement with people, use human judgments on the same prompts.
 
-## Who wins, and how often?
+## Advanced: many models
+
+The rest of the package is for comparing three or more models: rankings, win
+rates that shift with the mix of prompts, and checks on whether a single
+ranking makes sense.
+
+### Who wins, and how often?
 
 Suppose two forecasters both pick A on the same 100 new prompts. One gives A
 a 62% chance on every prompt, the other 90%. A wins 62 times. You would learn
@@ -62,14 +131,14 @@ A can win 90% of coding prompts and 34% of writing prompts. A constant 62%
 forecast works on average for an even split. With three coding prompts for
 every writing prompt, the win rate rises to 76% if those rates hold.
 
-## The two approaches
+### The two approaches
 
 With three or more models, A can beat B, B beat C, and C beat A more often
 than not. A single Bradley-Terry ranking cannot reproduce all three majorities.
 `winference` lets you measure what a ranking leaves out and estimate how win
 rates change with the mix of prompts.
 
-### A) Hodge decomposition → measure what the ranking leaves out
+#### A) Hodge decomposition → measure what the ranking leaves out
 
 Decomposes the pairwise comparison matrix into:
 
@@ -86,7 +155,7 @@ fractions for the share of comparison-weighted variation outside the ranking.
 
 **Use when:** You want to see which comparisons a single ranking fits poorly.
 
-### B) Heterogeneous groups → estimate win rates by category
+#### B) Heterogeneous groups → estimate win rates by category
 
 Test whether model strengths differ across prompt categories (math, creative,
 coding, ...) using a **likelihood-ratio test**.  Fit Bradley-Terry per category and average the predicted
@@ -117,13 +186,7 @@ either way. `win_rates` has zero degrees of freedom and returns
 `p_value=None`: the data cannot answer the question. Comparing the same pairs
 in several groups can. `.pair_counts()` shows which pairs are shared.
 
----
-
-## Quickstart
-
-```bash
-pip install winference
-```
+### Example
 
 ```python
 from winference import (
@@ -186,7 +249,7 @@ p_creative_heavy = gc.win_probability(
 The [full example](https://github.com/finite-sample/winference/blob/main/examples/quickstart.py)
 compares forecasts on fresh simulated prompts under four task mixes.
 
-## Can one ranking explain the win rates?
+### Can one ranking explain the win rates?
 
 Even with no cycles, the answer can be no. Suppose A beats B 60% of the
 time and B beats C 60% of the time. Bradley-Terry multiplies the odds,
@@ -224,6 +287,12 @@ level.
 ---
 
 ## API reference
+
+### `compare`
+`compare(data, current=, candidate=, by=, mix=None, tolerance=0.05, confidence=0.95)`
+- `.decision` — "switch", "stay", "route" or "test more"
+- `.by_type` — table of prompts, share, win_rate, low, high and verdict
+- `.win_rate`, `.low`, `.high` — the candidate on your whole mix
 
 ### `TournamentGraph`
 Build a directed tournament graph and compute SCC structure.

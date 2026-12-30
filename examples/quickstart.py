@@ -1,12 +1,13 @@
 """Quickstart demo for winference.
 
 Compare favorite selection, calibration, and Brier scores on fresh prompts
-drawn from four task mixes.
+drawn from four task mixes. Redraws the README figure, docs/prompt_mix.png.
 
 Run with python examples/quickstart.py.
 """
 
 from collections import defaultdict
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -23,6 +24,70 @@ from winference import (
     reliability_diagram,
 )
 from winference.simulate import simulate_llm_arena
+
+FIGURE = Path(__file__).resolve().parents[1] / "docs" / "prompt_mix.png"
+INK, MUTED = "#191919", "#666666"
+METHODS = {"One ranking": "#f47230", "Ranking per type": "#257de0"}
+
+
+def plot_prompt_mix(panels: dict[str, dict[str, dict]]) -> None:
+    """Plot predicted against observed win rates, one panel per prompt mix."""
+    fig, axes = plt.subplots(1, 2, figsize=(9, 5.4), sharey=True)
+    for ax, (title, results) in zip(axes, panels.items(), strict=True):
+        ax.plot([0.2, 0.8], [0.2, 0.8], "--", color="#b5b5b5", lw=1)
+        for name, result in results.items():
+            used = result["bin_counts"] > 0
+            ax.plot(
+                result["bin_predicted"][used],
+                result["bin_accuracy"][used],
+                "o-",
+                color=METHODS[name],
+                label=name,
+                lw=2,
+                ms=8,
+                mec="white",
+                mew=1.5,
+            )
+        ax.set_title(title, loc="left", fontsize=11, color=INK)
+        ax.set(xlim=(0.2, 0.8), ylim=(0.2, 0.8), aspect="equal")
+        ax.set_xlabel("Predicted win rate", color=MUTED)
+        ax.xaxis.set_major_formatter("{x:.0%}")
+        ax.yaxis.set_major_formatter("{x:.0%}")
+        ax.tick_params(colors=MUTED, length=0)
+        ax.grid(color="#ececec", lw=0.8)
+        ax.set_axisbelow(True)
+        ax.spines[:].set_visible(False)
+    axes[0].set_ylabel("Observed win rate", color=MUTED)
+    axes[0].text(
+        0.69,
+        0.665,
+        "prediction = outcome",
+        color=MUTED,
+        fontsize=9,
+        rotation=45,
+        ha="center",
+        va="center",
+    )
+    axes[1].text(0.40, 0.73, "One ranking", color=INK, va="center")
+    axes[1].text(0.295, 0.262, "Ranking per type", color=INK, va="center")
+    fig.legend(
+        *axes[0].get_legend_handles_labels(),
+        loc="upper left",
+        bbox_to_anchor=(0.06, 0.93),
+        ncols=2,
+        frameon=False,
+        labelcolor=INK,
+    )
+    fig.suptitle(
+        "One overall ranking can fail when the prompt mix changes (simulated data)",
+        x=0.07,
+        ha="left",
+        fontsize=13,
+        color=INK,
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(FIGURE, dpi=150, facecolor="white")
+    plt.close(fig)
 
 
 def main() -> None:
@@ -161,12 +226,10 @@ def main() -> None:
     true_theta = data["true_strengths"]
 
     print("  Task shares are reasoning / creative writing / coding.")
-    print(f"  {'Scenario':<23} {'Model':<14} {'Correct':>8} {'ECE':>8} {'Brier':>8}")
+    print(f"  {'Scenario':<23} {'Method':<17} {'Correct':>8} {'ECE':>8} {'Brier':>8}")
 
-    fig, axes = plt.subplots(2, 2, figsize=(10, 9))
-    axes_flat = axes.flatten()
-
-    for si, (sname, target_dist) in enumerate(shift_scenarios.items()):
+    diagrams = {}
+    for sname, target_dist in shift_scenarios.items():
         test_comps_shifted = []
         cat_names = list(target_dist.keys())
         cat_probs = [target_dist[c] for c in cat_names]
@@ -186,31 +249,25 @@ def main() -> None:
             [gc.win_probability(a, b, target_dist) for a, b, _ in test_comps_shifted]
         )
 
-        ax = axes_flat[si]
-        for name, forecast, color in (
-            ("Global BT", pred_bt, "#b34800"),
-            ("Per-group BT", pred_grp, "#00796b"),
-        ):
+        diagrams[sname] = {}
+        for name, forecast in zip(METHODS, (pred_bt, pred_grp), strict=True):
             # Give tied forecasts half credit regardless of presentation order.
             correct = np.where(forecast == 0.5, 0.5, (forecast > 0.5) == test_out)
             gap = expected_calibration_error(forecast, test_out)
             brier = brier_score(forecast, test_out)
             print(
-                f"  {sname:<23} {name:<14} {correct.mean():8.1%}"
+                f"  {sname:<23} {name:<17} {correct.mean():8.1%}"
                 f" {gap:8.1%} {brier:8.4f}"
             )
-            reliability_diagram(forecast, test_out, ax=ax, label=name, color=color)
-        ax.set_title(sname)
+            diagrams[sname][name] = reliability_diagram(forecast, test_out)
 
-    fig.suptitle(
-        "Predicted and observed win rates on 2,000 new comparisons per panel\n"
-        "Prompt shares (%) for reasoning, creative writing and coding",
-        fontsize=13,
+    plot_prompt_mix(
+        {
+            "Same mix as the training data": diagrams["Same (35/35/30)"],
+            "Mostly creative writing (70%)": diagrams["Creative (15/70/15)"],
+        }
     )
-    fig.tight_layout()
-    fig.savefig("quickstart_reliability.png", dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    print("\n  Saved -> quickstart_reliability.png")
+    print(f"\n  Saved -> {FIGURE}")
     print("\n-- ZetaMath vs DeltaWrite --")
     p_global = bt_global.win_probability("ZetaMath", "DeltaWrite")
     print(f"  Global BT says ZetaMath vs DeltaWrite: {p_global:.3f} (always)")

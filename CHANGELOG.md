@@ -17,6 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `compare`, which checks whether one model can replace another without losing
+  on any type of prompt, and recommends switching, staying, routing or testing
+  more. It accepts ties and repeated judgments of a prompt.
 - `GroupTest.pair_counts`, the number of comparisons per pair and group.
 
 ### Fixed

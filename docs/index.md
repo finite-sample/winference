@@ -11,6 +11,7 @@
 :maxdepth: 2
 :caption: API Reference
 
+api/switching
 api/tournament
 api/bradley_terry
 api/hodge

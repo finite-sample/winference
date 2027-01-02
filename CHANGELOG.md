@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.3.0 - 2027-01-02
+
+- Require Python 3.14 or later. On earlier Python versions, use 0.2.0 if compatible.
+- Minimum runtime dependencies are matplotlib 3.10.7, numpy 2.3.2, pandas 2.3.3, scikit-learn 1.10.0, scipy 1.16.1.
+
 ### Changed
 
 - `GroupTest.test_result` returns three checks in place of one dict:

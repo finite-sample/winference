@@ -6,9 +6,13 @@ indicate clusters of models that cannot be linearly ordered — i.e. pockets
 of non-transitivity.
 """
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import pandas as pd
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from numpy.typing import NDArray
 
 
 class TournamentGraph:

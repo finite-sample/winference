@@ -27,13 +27,15 @@ Calibration strategy
    of comparison-weighted variation outside a single ranking.
 """
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-from numpy.typing import NDArray
 from scipy.sparse import coo_array
 from scipy.sparse.linalg import lsmr
 from scipy.special import expit, logit
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 
 class HodgeResult(NamedTuple):

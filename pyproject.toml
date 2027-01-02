@@ -12,7 +12,7 @@ description = "Calibrate pairwise win rates, as in LLM arenas, when preferences 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 authors = [
     { name = "gaurav sood" },
 ]
@@ -31,18 +31,18 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Typing :: Typed",
 ]
 dependencies = [
     "matplotlib>=3.10.7",
-    "numpy>=2.1.0",
-    "pandas>=2.2.3",
+    "numpy>=2.3.2",
+    "pandas>=2.3.3",
     "scikit-learn>=1.10.0",
-    "scipy>=1.14.1",
+    "scipy>=1.16.1",
 ]
 
 [project.urls]
@@ -54,7 +54,7 @@ Changelog = "https://github.com/finite-sample/winference/blob/main/CHANGELOG.md"
 
 [tool.ruff]
 line-length = 88
-target-version = "py313"
+target-version = "py314"
 
 [tool.ruff.lint]
 external = ["DOC"]

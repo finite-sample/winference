@@ -22,19 +22,16 @@ and all "ranking failure" on the second. Only shared pairs can tell them apart.
 """
 
 from collections import Counter
-from typing import TYPE_CHECKING, NamedTuple, Self
+from collections.abc import Iterable  # noqa: TC003
+from typing import NamedTuple, Self
 
 import numpy as np
+from numpy.typing import NDArray  # noqa: TC002
 from scipy import stats
 from scipy.cluster.hierarchy import DisjointSet
 from scipy.special import xlogy
 
 from winference.bradley_terry import BradleyTerry
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from numpy.typing import NDArray
 
 
 class LikelihoodRatio(NamedTuple):

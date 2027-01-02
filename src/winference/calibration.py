@@ -4,13 +4,11 @@ When your model says "A beats B with probability 0.65", does A actually
 win 65% of the time?  These tools check.
 """
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray  # noqa: TC002
 from scipy.stats import binned_statistic
-
-if TYPE_CHECKING:
-    from numpy.typing import NDArray
 
 
 def _check_inputs(

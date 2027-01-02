@@ -5,17 +5,14 @@ each type separately and recommends switching, staying, routing by type, or
 testing more.
 """
 
+from collections.abc import Mapping  # noqa: TC003
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray  # noqa: TC002
 from scipy.stats import norm
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from numpy.typing import NDArray
 
 NO_WORSE, WORSE, UNCLEAR = "no worse", "worse", "can't tell"
 

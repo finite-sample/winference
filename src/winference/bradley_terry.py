@@ -4,14 +4,12 @@ The BT model assumes P(i beats j) = sigma(theta_i - theta_j) where sigma
 is the logistic function. Fitting recovers the strength vector theta.
 """
 
-from typing import TYPE_CHECKING, Self
+from typing import Self
 
 import numpy as np
+from numpy.typing import NDArray  # noqa: TC002
 from scipy.optimize import minimize
 from scipy.special import expit
-
-if TYPE_CHECKING:
-    from numpy.typing import NDArray
 
 
 class BradleyTerry:
